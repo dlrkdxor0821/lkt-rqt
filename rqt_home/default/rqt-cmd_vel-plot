@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 프리셋: 속도 추종 진단 plot — 명령 vs 측정 linear.x 동시 표시.
+#   /cmd_vel_nav              : Nav2(MPPI) 명령 (collision_monitor 통과분)
+#   /cmd_vel                  : twist_mux 중재 후 로봇에 가는 최종 명령
+#   /Odometry   twist.linear.x: 측정 속도 (FAST-LIO 라이다 odom = 실제 지면)
+#   /tron/odom  twist.linear.x: 측정 속도 (바퀴 dq synth odom)
+# 진단: 명령 평평한데 odom 출렁 → 하위 보행/모터 추종 문제 / 명령 출렁 → MPPI 튜닝.
+exec ros2 run rqt_plot rqt_plot \
+  /cmd_vel_nav/linear/x \
+  /cmd_vel/linear/x \
+  /Odometry/twist/twist/linear/x \
+  /tron/odom/twist/twist/linear/x

@@ -1,0 +1,8 @@
+# 로컬 설정(현장별 값) — 템플릿은 config.env.example
+rqt_home/config.env
+
+# 런타임 생성물
+rqt_home/.generated/
+*.log
+__pycache__/
+*.pyc

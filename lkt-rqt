@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# lkt-rqt 호스트 원커맨드 — 로봇 파라미터/토픽 라이브 rqt.
+#   1) config.env 의 WIFI_SSID 로 로봇 AP 접속(설정돼 있을 때만, nmcli)
+#   2) 컨테이너 lkt-rqt 안에서 rqt_home/default/<PRESET> 실행 (rviz 와 동일 운영 방식)
+#   3) 종료 시 원래 Wi-Fi 로 복귀(물어봄)
+#
+# 사용: lkt-rqt [PRESET]
+#   PRESET (rqt_home/default/ 의 실행 파일):
+#     rqt              바닐라 rqt (기본)
+#     rqt-reconfigure  전체 파라미터 튜너
+#     rqt-anchor       anchor/estop 커스텀 튜너 GUI
+#     rqt-cmd_vel-plot 속도 추종 진단 plot (명령 vs odom)
+#   lkt-rqt --net-only   네트워크만 확인
+set -uo pipefail
+
+REPO="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CONF="$REPO/rqt_home/config.env"
+PRESET_DIR="$REPO/rqt_home/default"
+
+say(){ printf '\033[36m[lkt-rqt]\033[0m %s\n' "$*"; }
+err(){ printf '\033[31m[lkt-rqt]\033[0m %s\n' "$*" >&2; }
+
+NET_ONLY=0; PRESET="rqt"
+if [ "${1:-}" = "--net-only" ]; then NET_ONLY=1
+elif [ -n "${1:-}" ]; then PRESET="$1"; fi
+
+[ -f "$CONF" ] || { err "config.env 없음: $CONF  (cp rqt_home/config.env.example rqt_home/config.env)"; exit 2; }
+set -a; # shellcheck disable=SC1090
+source "$CONF"; set +a
+: "${LAPTOP_IFACE:=wlo1}"
+
+if [ "$NET_ONLY" != 1 ] && [ ! -x "$PRESET_DIR/$PRESET" ]; then
+  err "없는 프리셋: $PRESET"
+  echo "  가능한 PRESET:" >&2
+  for f in "$PRESET_DIR"/*; do [ -x "$f" ] && [ "$(basename "$f")" != "anchor_tune_gui.py" ] && echo "    $(basename "$f")" >&2; done
+  exit 2
+fi
+
+# --- Wi-Fi (SSID 설정돼 있을 때만) ---
+PREV_CONN=""
+if [ -n "${WIFI_SSID:-}" ]; then
+  PREV_CONN="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: -v d="$LAPTOP_IFACE" '$2==d{print $1; exit}')"
+  cleanup(){
+    [ "$NET_ONLY" = 1 ] && return 0
+    { [ -n "$PREV_CONN" ] && [ "$PREV_CONN" != "$WIFI_SSID" ]; } || return 0
+    local a=""
+    read -r -p "[lkt-rqt] 원래 네트워크($PREV_CONN)로 복귀? [Y/n] " a </dev/tty || return 0
+    case "$a" in n|N) say "복귀 안 함 — $WIFI_SSID 유지"; return 0;; esac
+    nmcli connection up "$PREV_CONN" >/dev/null 2>&1 && say "복귀 완료: $PREV_CONN" || err "복귀 실패: $PREV_CONN"
+  }
+  trap cleanup EXIT
+  CUR="$(nmcli -t -f GENERAL.CONNECTION device show "$LAPTOP_IFACE" 2>/dev/null | cut -d: -f2)"
+  if [ "$CUR" = "$WIFI_SSID" ]; then
+    say "이미 $WIFI_SSID 접속됨"
+  else
+    say "로봇 AP($WIFI_SSID) 접속 시도…"
+    for i in 1 2 3 4 5; do
+      nmcli connection up "$WIFI_SSID" >/dev/null 2>&1 && { say "접속됨 ($WIFI_SSID)"; break; }
+      [ "$i" = 5 ] && { err "AP 접속 실패 — SSID/로봇전원/공유기 확인"; exit 1; }
+      say "  재시도 $i/5"; nmcli device wifi rescan >/dev/null 2>&1; sleep 4
+    done
+  fi
+fi
+
+# --- 로봇 도달성 ---
+if [ -n "${ROBOT_IP:-}" ]; then
+  if ping -c1 -W3 "$ROBOT_IP" >/dev/null 2>&1; then say "로봇망 OK ($ROBOT_IP, domain ${ROS_DOMAIN_ID:-?})"
+  else err "경고: $ROBOT_IP 도달 불가(그래도 rqt 는 띄움)"; fi
+fi
+
+[ "$NET_ONLY" = 1 ] && { say "네트워크만 확인하고 종료"; exit 0; }
+
+# --- 컨테이너 ---
+if ! docker ps -a --format '{{.Names}}' | grep -qx lkt-rqt; then
+  say "컨테이너 없음 — 빌드/생성(docker compose up -d)…"
+  ( cd "$REPO" && docker compose up -d ) || { err "compose 실패"; exit 1; }
+fi
+docker start lkt-rqt >/dev/null 2>&1 || true
+
+say "rqt 실행: preset=$PRESET  domain=${ROS_DOMAIN_ID:-?}  peer=${ROBOT_IP:-?}"
+exec docker exec -it \
+  -e DISPLAY="${DISPLAY:-:0}" \
+  -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
+  lkt-rqt /root/rqt/launch.sh "/root/rqt/default/$PRESET"

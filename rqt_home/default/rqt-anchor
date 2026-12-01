@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 프리셋: anchor/estop 커스텀 튜너 GUI (/tron_idle_anchor_hold 표+yaw보상, 적용+확인).
+exec python3 /root/rqt/default/anchor_tune_gui.py

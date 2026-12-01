@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 프리셋: 바닐라 rqt (플러그인 직접 선택). launch.sh 가 DDS env 세팅 후 exec.
+exec rqt

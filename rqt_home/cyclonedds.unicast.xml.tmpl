@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  lkt-rviz CycloneDDS static-unicast 템플릿.
+  rviz.sh 가 config.env 의 값으로 ${ROBOT_IP} / ${LAPTOP_IFACE} 를 치환해
+  .generated/cyclonedds.xml 를 만든 뒤 CYCLONEDDS_URI 로 쓴다.
+  이 파일을 직접 손대지 말고 config.env 만 고칠 것.
+-->
+<CycloneDDS>
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="${LAPTOP_IFACE}"/>
+        <!-- tailscale 경유도 쓸 수 있게 둠(없으면 무시). -->
+        <NetworkInterface name="tailscale0" presence_required="false"/>
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+      <!-- tailscale0 MTU 1280 대응 -->
+      <FragmentSize>1200B</FragmentSize>
+      <MaxMessageSize>1200B</MaxMessageSize>
+      <MaxRexmitMessageSize>1200B</MaxRexmitMessageSize>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>100</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer Address="localhost"/>
+        <Peer Address="${ROBOT_IP}"/>
+      </Peers>
+    </Discovery>
+    <SharedMemory>
+      <Enable>false</Enable>
+    </SharedMemory>
+    <Internal>
+      <SocketReceiveBufferSize min="10MB"/>
+      <SocketSendBufferSize min="10MB"/>
+    </Internal>
+  </Domain>
+</CycloneDDS>

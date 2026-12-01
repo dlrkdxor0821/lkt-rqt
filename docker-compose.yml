@@ -1,0 +1,23 @@
+services:
+  lkt-rqt:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: lkt-rqt:humble
+    container_name: lkt-rqt
+    network_mode: host      # DDS unicast + 로봇망 직접 접근
+    ipc: host
+    stdin_open: true
+    tty: true
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+    devices:
+      - /dev/dri:/dev/dri          # Intel GPU(iris) — 소프트웨어 llvmpipe fallback 방지
+    group_add:                     # /dev/dri 노드 접근 (호스트 gid: render=992, video=44)
+      - "992"
+      - "44"
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./rqt_home:/root/rqt:rw    # 설정/스크립트 bind-mount (안에서 편집 = git 반영)
+    command: ["sleep", "infinity"]
