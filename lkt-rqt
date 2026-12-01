@@ -1,38 +1,48 @@
 #!/usr/bin/env bash
-# lkt-rqt 호스트 원커맨드 — 로봇 파라미터/토픽 라이브 rqt.
+# lkt-rqt 호스트 원커맨드 — 로봇 파라미터/토픽 라이브 rqt. (lkt-rviz 와 동일 인자/운영 방식)
 #   1) config.env 의 WIFI_SSID 로 로봇 AP 접속(설정돼 있을 때만, nmcli)
-#   2) 컨테이너 lkt-rqt 안에서 rqt_home/default/<PRESET> 실행 (rviz 와 동일 운영 방식)
+#   2) 컨테이너 lkt-rqt 안에서 rqt_home/<SET>/<PRESET> 실행
 #   3) 종료 시 원래 Wi-Fi 로 복귀(물어봄)
 #
-# 사용: lkt-rqt [PRESET]
-#   PRESET (rqt_home/default/ 의 실행 파일):
-#     rqt              바닐라 rqt (기본)
-#     rqt-reconfigure  전체 파라미터 튜너
-#     rqt-anchor       anchor/estop 커스텀 튜너 GUI
-#     rqt-cmd_vel-plot 속도 추종 진단 plot (명령 vs odom)
-#   lkt-rqt --net-only   네트워크만 확인
+# 사용: lkt-rqt [-p] <SET> <PRESET>   예) lkt-rqt -p default rqt-cmd_vel-plot
+#       lkt-rqt <SET> <PRESET>        (positional 도 동일)
+#       lkt-rqt <PRESET>             → default SET 의 프리셋 (예: lkt-rqt rqt-anchor)
+#       lkt-rqt                      → default rqt (바닐라)
+#       lkt-rqt --net-only           네트워크만 확인
+#   SET    = rqt_home/<SET>/ 폴더 (현재 default 하나)
+#   PRESET = 그 폴더의 실행 파일 (rqt / rqt-reconfigure / rqt-anchor / rqt-cmd_vel-plot)
 set -uo pipefail
 
 REPO="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CONF="$REPO/rqt_home/config.env"
-PRESET_DIR="$REPO/rqt_home/default"
 
 say(){ printf '\033[36m[lkt-rqt]\033[0m %s\n' "$*"; }
 err(){ printf '\033[31m[lkt-rqt]\033[0m %s\n' "$*" >&2; }
 
-NET_ONLY=0; PRESET="rqt"
-if [ "${1:-}" = "--net-only" ]; then NET_ONLY=1
-elif [ -n "${1:-}" ]; then PRESET="$1"; fi
+NET_ONLY=0; SET="default"; PRESET="rqt"
+[ "${1:-}" = "-p" ] && shift      # -p: 뒤의 <SET> <PRESET> 명시 마커(선택)
+if [ "${1:-}" = "--net-only" ]; then
+  NET_ONLY=1
+elif [ "$#" -ge 2 ]; then
+  SET="$1"; PRESET="$2"
+elif [ "$#" -eq 1 ]; then
+  PRESET="$1"          # 1개만 주면 default SET 의 프리셋으로
+fi
 
 [ -f "$CONF" ] || { err "config.env 없음: $CONF  (cp rqt_home/config.env.example rqt_home/config.env)"; exit 2; }
 set -a; # shellcheck disable=SC1090
 source "$CONF"; set +a
 : "${LAPTOP_IFACE:=wlo1}"
 
-if [ "$NET_ONLY" != 1 ] && { [ ! -f "$PRESET_DIR/$PRESET" ] || [ ! -x "$PRESET_DIR/$PRESET" ]; }; then
-  err "없는 프리셋: $PRESET"
-  echo "  가능한 PRESET:" >&2
-  for f in "$PRESET_DIR"/*; do [ -f "$f" ] && [ -x "$f" ] && [ "$(basename "$f")" != "anchor_tune_gui.py" ] && echo "    $(basename "$f")" >&2; done
+PRESET_BIN="$REPO/rqt_home/$SET/$PRESET"
+if [ "$NET_ONLY" != 1 ] && { [ ! -f "$PRESET_BIN" ] || [ ! -x "$PRESET_BIN" ]; }; then
+  err "없는 프리셋: $SET/$PRESET"
+  echo "  가능한 SET:" >&2
+  for d in "$REPO"/rqt_home/*/; do b="$(basename "$d")"; [ "$b" = ".generated" ] && continue; echo "    $b" >&2; done
+  if [ -d "$REPO/rqt_home/$SET" ]; then
+    echo "  '$SET' 안 PRESET:" >&2
+    for f in "$REPO/rqt_home/$SET"/*; do [ -f "$f" ] && [ -x "$f" ] && [ "$(basename "$f")" != "anchor_tune_gui.py" ] && echo "    $(basename "$f")" >&2; done
+  fi
   exit 2
 fi
 
@@ -77,8 +87,8 @@ if ! docker ps -a --format '{{.Names}}' | grep -qx lkt-rqt; then
 fi
 docker start lkt-rqt >/dev/null 2>&1 || true
 
-say "rqt 실행: preset=$PRESET  domain=${ROS_DOMAIN_ID:-?}  peer=${ROBOT_IP:-?}"
+say "rqt 실행: set=$SET  preset=$PRESET  domain=${ROS_DOMAIN_ID:-?}  peer=${ROBOT_IP:-?}"
 exec docker exec -it \
   -e DISPLAY="${DISPLAY:-:0}" \
   -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
-  lkt-rqt /root/rqt/launch.sh "/root/rqt/default/$PRESET"
+  lkt-rqt /root/rqt/launch.sh "/root/rqt/$SET/$PRESET"
