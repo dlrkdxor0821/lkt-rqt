@@ -29,10 +29,10 @@ set -a; # shellcheck disable=SC1090
 source "$CONF"; set +a
 : "${LAPTOP_IFACE:=wlo1}"
 
-if [ "$NET_ONLY" != 1 ] && [ ! -x "$PRESET_DIR/$PRESET" ]; then
+if [ "$NET_ONLY" != 1 ] && { [ ! -f "$PRESET_DIR/$PRESET" ] || [ ! -x "$PRESET_DIR/$PRESET" ]; }; then
   err "없는 프리셋: $PRESET"
   echo "  가능한 PRESET:" >&2
-  for f in "$PRESET_DIR"/*; do [ -x "$f" ] && [ "$(basename "$f")" != "anchor_tune_gui.py" ] && echo "    $(basename "$f")" >&2; done
+  for f in "$PRESET_DIR"/*; do [ -f "$f" ] && [ -x "$f" ] && [ "$(basename "$f")" != "anchor_tune_gui.py" ] && echo "    $(basename "$f")" >&2; done
   exit 2
 fi
 

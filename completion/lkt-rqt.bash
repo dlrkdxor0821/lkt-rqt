@@ -12,7 +12,7 @@ _lkt_rqt() {
     local presets=""
     local f
     for f in "$home"/*; do
-      [ -x "$f" ] || continue
+      [ -f "$f" ] && [ -x "$f" ] || continue
       [ "$(basename "$f")" = "anchor_tune_gui.py" ] && continue
       presets+="$(basename "$f") "
     done
