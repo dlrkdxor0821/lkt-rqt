@@ -1,0 +1,18 @@
+# rqt-cmd_vel-plot 기준선 매핑 (y축 m/s).
+# 라이브 /navigation/target_velocity 값을 cruise 와 매칭(±tolerance)해
+# 그 프리셋의 "평가 기준선(line)"으로 목표선·±10% 밴드를 그린다.
+# 매칭 안 되면 기존처럼 target 값 그대로 추종.
+#
+#   default-preset      cruise 0.833333 → 기준선 3.0 km/h (0.833333)
+#   default-hill-preset cruise 0.9      → 기준선 3.0 km/h (처짐 보정 명령이라 평가선은 3.0)
+#   max-speed-preset    cruise 1.2      → 기준선 1.0 m/s (최고속도 평가 기준)
+tolerance: 0.03
+references:
+  - cruise: 0.833333
+    line: 0.833333
+  - cruise: 0.9
+    line: 0.833333
+  - cruise: 1.1
+    line: 1.0
+  - cruise: 1.3889        # back / reverse-only (후진 테스트)
+    line: -0.8333         # 후진 평가선 3.0 km/h (음수측, vx_min 기준)

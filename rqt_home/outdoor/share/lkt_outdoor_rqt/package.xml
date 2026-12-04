@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>lkt_outdoor_rqt</name>
+  <version>0.0.1</version>
+  <description>Outdoor fullstack layout for rqt.</description>
+  <maintainer email="maintainer@localhost.localdomain">lkt-rqt</maintainer>
+  <license>Unspecified</license>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rqt_gui_py</exec_depend>
+  <exec_depend>python_qt_binding</exec_depend>
+  <exec_depend>lk_robot_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <export><rqt_gui plugin="${prefix}/plugin.xml"/></export>
+</package>

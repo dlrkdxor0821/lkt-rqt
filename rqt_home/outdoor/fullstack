@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -e
+source /opt/lkt-rqt-interfaces/setup.bash
+set -u
+preset_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+export AMENT_PREFIX_PATH="$preset_dir${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
+export PYTHONPATH="$preset_dir:$preset_dir/..${PYTHONPATH:+:$PYTHONPATH}"
+exec rqt --force-discover --standalone lkt_outdoor_rqt/Fullstack "$@"

@@ -1,0 +1,6 @@
+<library path=".">
+  <class name="Fullstack" type="lkt_outdoor_fullstack.Fullstack" base_class_type="rqt_gui_py::Plugin">
+    <description>Outdoor fullstack controls.</description>
+    <qtgui><label>outdoor · fullstack</label></qtgui>
+  </class>
+</library>

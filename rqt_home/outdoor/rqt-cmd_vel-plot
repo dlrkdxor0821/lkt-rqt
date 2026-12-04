@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+# outdoor/rqt-cmd_vel-plot — 2초 이동평균 + plot-reference.yaml 매핑 기준선.
+# target 값을 매핑파일의 cruise 와 매칭해 프리셋별 평가 기준선(±10% 밴드 포함)으로 치환한다.
+# (default/hill→3.0km/h 선, max-speed→1.0m/s 선. 매칭 실패시 target 그대로 추종.)
+# 모든 플롯 곡선과 속도 라벨을 최근 2초 트레일링 평균으로 표시한다(순간값 떨림 제거).
+from datetime import datetime, timezone
+import math
+import sys
+import time
+
+from nav_msgs.msg import Odometry
+from python_qt_binding.QtCore import QSettings, QTimer
+from python_qt_binding.QtGui import QColor, QFontDatabase
+from python_qt_binding.QtWidgets import QLabel
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rqt_gui.main import Main
+from rqt_plot import plot
+from rqt_plot.data_plot import DataPlot
+from rqt_plot.plot import Plot
+from rqt_plot.plot_widget import PlotWidget
+
+
+TARGET = "/navigation/target_velocity/data"
+ODOM = "/tron/odom"
+TOPICS = (
+    TARGET,
+    "/cmd_vel_nav/linear/x",
+    "/cmd_vel/linear/x",
+    ODOM + "/twist/twist/linear/x",
+    "/debug/tron_robot_client/request_twist/twist/linear/x",
+)
+PLUGIN = "rqt_plot.plot.Plot"
+PROFILE = "lkt_cmd_vel_plot_avg2s"
+PLOT_SETTINGS = "perspective/@rqt_plot__Plot/pluginmanager/plugin__rqt_plot__Plot__0/plugin"
+LIMITS = (("Target 90%", 0.9), ("Target 110%", 1.1))
+WINDOW_S = 2.0  # 트레일링 평균 창 [s]
+
+import os
+import yaml
+_REF_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plot-reference.yaml")
+try:
+    with open(_REF_PATH) as _f:
+        _ref_cfg = yaml.safe_load(_f) or {}
+    REF_TOL = float(_ref_cfg.get("tolerance", 0.03))
+    REF_MAP = [(float(r["cruise"]), float(r["line"])) for r in _ref_cfg.get("references", [])]
+except Exception:
+    REF_TOL, REF_MAP = 0.03, []
+
+
+def map_reference(value):
+    """target(m/s) → 평가 기준선(m/s). 매핑파일 매칭 실패시 원값."""
+    for cruise, line in REF_MAP:
+        if abs(value - cruise) <= REF_TOL:
+            return line
+    return value
+
+
+class _Roll:
+    """x(=시각, s)로 창을 잡는 트레일링 평균. rqt_plot 은 새 점만 증분 전달하므로 버퍼 유지."""
+
+    def __init__(self):
+        self._t = []
+        self._y = []
+
+    def feed(self, xs, ys):
+        out = []
+        for x, y in zip(xs, ys):
+            self._t.append(x)
+            self._y.append(y)
+            lo = x - WINDOW_S
+            while self._t and self._t[0] < lo:
+                self._t.pop(0)
+                self._y.pop(0)
+            out.append(sum(self._y) / len(self._y))
+        return out
+
+    def mean(self, default=None):
+        return (sum(self._y) / len(self._y)) if self._y else default
+
+    def reset(self):
+        self._t.clear()
+        self._y.clear()
+
+
+class SpeedPlotWidget(PlotWidget):
+    def __init__(self, node, **kwargs):
+        super().__init__(node, **kwargs)
+        self._sample = None
+        self._roll = _Roll()  # 속도 라벨용 2초 평균
+        self._speed_label = QLabel(self)
+        self._speed_label.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self._speed_label.setToolTip("/tron/odom · UTC header stamp · twist.twist.linear.x · 2s avg")
+        self.layout().insertWidget(1, self._speed_label)
+        self._refresh_speed()
+
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        node.create_subscription(Odometry, ODOM, self._receive_speed, qos)
+        self._speed_timer = QTimer(self)
+        self._speed_timer.timeout.connect(self._refresh_speed)
+        self._speed_timer.start(100)
+
+    def _receive_speed(self, msg):
+        now = time.monotonic()
+        self._sample = (now, msg.header.stamp, msg.twist.twist.linear.x)
+        if math.isfinite(msg.twist.twist.linear.x):
+            self._roll.feed([now], [msg.twist.twist.linear.x])
+
+    def _refresh_speed(self):
+        sample = self._sample
+        if sample is None:
+            value = "NO DATA (/tron/odom)"
+        elif time.monotonic() - sample[0] > 0.5:
+            value = "STALE (/tron/odom)"
+        else:
+            _, stamp, speed = sample
+            avg = self._roll.mean(speed)  # 2초 평균(없으면 순간값)
+            when = datetime.fromtimestamp(stamp.sec, timezone.utc).replace(
+                microsecond=stamp.nanosec // 1000)
+            text = (f"{avg:+.3f} m/s  {avg * 3.6:+.3f} km/h  (inst {speed:+.3f})"
+                    if math.isfinite(speed) else "INVALID (/tron/odom)")
+            value = f"{when.isoformat(timespec='milliseconds')}  {text}"
+        self._speed_label.setText(f"tronspeed(2s avg)  {value}")
+
+
+class SpeedDataPlot(DataPlot):
+    """모든 곡선을 2초 트레일링 평균으로 치환하고, target 공차선을 함께 그린다."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._rolls = {}
+
+    def restore_settings(self, plugin_settings, instance_settings):
+        super().restore_settings(plugin_settings, instance_settings)
+        self.set_autoscale(y=False)
+        self.set_ylim([-2.0, 2.0])
+
+    def _smooth(self, curve_id, data_x, data_y):
+        if curve_id == TARGET:
+            return [map_reference(v) for v in data_y]  # 기준선은 평균 대신 매핑
+        roll = self._rolls.get(curve_id)
+        if roll is None:
+            roll = self._rolls[curve_id] = _Roll()
+        return roll.feed(data_x, data_y)
+
+    def add_curve(self, curve_id, curve_name, data_x, data_y):
+        data_y = self._smooth(curve_id, data_x, data_y)
+        super().add_curve(curve_id, curve_name, data_x, data_y)
+        if curve_id == TARGET:
+            palette, index = self._colors, self._color_index
+            self._colors = [QColor("#70b8e0")]
+            try:
+                for label, factor in LIMITS:
+                    super().add_curve(label, label, data_x, [v * factor for v in data_y])
+            finally:
+                self._colors, self._color_index = palette, index
+
+    def update_values(self, curve_id, values_x, values_y, sort_data=True):
+        values_y = self._smooth(curve_id, values_x, values_y)
+        super().update_values(curve_id, values_x, values_y, sort_data)
+        if curve_id == TARGET:
+            for label, factor in LIMITS:
+                super().update_values(label, values_x, [v * factor for v in values_y], sort_data)
+
+    def clear_values(self, curve_id=None):
+        super().clear_values(curve_id)
+        if curve_id is None:
+            for roll in self._rolls.values():
+                roll.reset()
+        elif curve_id in self._rolls:
+            self._rolls[curve_id].reset()
+        if curve_id == TARGET:
+            for label, _ in LIMITS:
+                super().clear_values(label)
+
+    def remove_curve(self, curve_id):
+        super().remove_curve(curve_id)
+        self._rolls.pop(curve_id, None)
+        if curve_id == TARGET:
+            for label, _ in LIMITS:
+                super().remove_curve(label)
+
+
+def main():
+    # 2초 평균이 의미있게 보이도록 기본 x 창을 10초로 둔다(autoscroll).
+    preset = QSettings(QSettings.IniFormat, QSettings.UserScope, "ros.org", PROFILE)
+    preset.setValue(f"{PLOT_SETTINGS}/x_limits", [0.0, 10.0])
+    preset.setValue(f"{PLOT_SETTINGS}/autoscroll", True)
+    preset.sync()
+
+    plot.DataPlot = SpeedDataPlot
+    plot.PlotWidget = SpeedPlotWidget
+    gui = Main(filename=PLUGIN, settings_filename=PROFILE)
+    return gui.main(
+        argv=[sys.argv[0], "--empty", *TOPICS],
+        standalone=PLUGIN,
+        plugin_argument_provider=Plot.add_arguments,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
