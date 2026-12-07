@@ -69,6 +69,14 @@ PATH_ANGLE_WEIGHT = Field("FollowPath.PathAngleCritic.cost_weight", float, "경�
                           note="경로 방향과 heading 정렬. 낮으면 heading이 흔들림.")
 
 SPEED_GROUPS = LINEAR_SPEED_GROUPS + [
+    ("경로", "전방 경로", "/bt_navigator", [
+        Field("normal_forward_path_enabled", bool, "전방 경로 후보 생성",
+              note="일반 구간에서 뒤쪽 시작 경로 대신 전방 경유 경로를 계산합니다."),
+    ]),
+    ("경로", "MPPI 전방 경로 추종", CONTROLLER, [
+        Field("FollowPath.PathFollowCritic.forward_progress_enabled", bool, "전방 경로 진행 보정",
+              note="경로를 따라 앞으로 진행하는 후보를 선호합니다. 전진 속도 강제 기능은 아닙니다."),
+    ]),
     ("장애물 회피", "로컬 회피 CostCritic (MPPI)", CONTROLLER, [
         Field("FollowPath.CostCritic.enabled", bool, "로컬 장애물 회피 켜짐",
               note="costmap 비용을 MPPI 궤적 점수에 반영. 꺼지면 로컬 회피 없음."),
