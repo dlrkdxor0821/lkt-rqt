@@ -37,11 +37,10 @@ class SpeedPlotWidget(PlotWidget):
         self._sample = None
         self._speed_label = QLabel(self)
         font = self._speed_label.font()
-        font.setPointSize(17)
-        font.setBold(True)
+        base_size = font.pointSize()
+        font.setPointSize(base_size * 2 if base_size > 0 else 20)
         self._speed_label.setFont(font)
         self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._speed_label.setStyleSheet("background: #e8f0f8; border: 1px solid #c7d6e8; border-radius: 6px; padding: 4px 10px;")
         self._speed_label.setToolTip("/tron/odom · twist.twist.linear.x")
         speed_row = QHBoxLayout()
         speed_row.setContentsMargins(8, 4, 8, 4)
