@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+import math
+import time
+
+from python_qt_binding.QtCore import QTimer, Signal
+from python_qt_binding.QtWidgets import (
+    QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QVBoxLayout, QWidget,
+)
+from rcl_interfaces.srv import GetParameters, SetParametersAtomically
+from rclpy.parameter import Parameter, parameter_value_to_python
+from rqt_gui.main import Main
+from rqt_reconfigure import param_plugin
+
+from tuning_catalog import LOCAL_GROUPS
+
+
+class ParameterGroup(QGroupBox):
+    def __init__(self, node, title, target, prefix, fields):
+        super().__init__(title)
+        self.node = node
+        self.reader = node.create_client(GetParameters, target + '/get_parameters')
+        self.writer = node.create_client(SetParametersAtomically, target + '/set_parameters_atomically')
+        self.pending = None
+        self.retry_at = 0.0
+        self.values = {}
+        self.fields = {}
+        layout = QFormLayout(self)
+        for label, kind in fields:
+            editor = QCheckBox() if kind is bool else QLineEdit()
+            editor.setToolTip(prefix + label)
+            editor.setEnabled(False)
+            self.fields[prefix + label] = (kind, editor)
+            layout.addRow(label, editor)
+        buttons = QHBoxLayout()
+        self.refresh_button = QPushButton('다시 읽기')
+        self.apply_button = QPushButton('적용')
+        self.apply_button.setEnabled(False)
+        self.refresh_button.clicked.connect(lambda: self.refresh())
+        self.apply_button.clicked.connect(self.apply)
+        buttons.addWidget(self.refresh_button)
+        buttons.addWidget(self.apply_button)
+        layout.addRow(buttons)
+        self.status = QLabel('ROS 파라미터 서비스 연결 중…')
+        self.status.setWordWrap(True)
+        layout.addRow(self.status)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start(100)
+
+    def poll(self):
+        if self.pending:
+            future, callback, deadline = self.pending
+            if future.done():
+                self.pending = None
+                try:
+                    callback(future.result())
+                except Exception as error:
+                    self.values.clear()
+                    self.status.setText(str(error))
+                    self.retry_at = time.monotonic() + 3.0
+                self.update_controls()
+            elif time.monotonic() >= deadline:
+                self.pending = None
+                future.cancel()
+                self.values.clear()
+                self.status.setText('Jetson 응답 대기 중. 자동으로 다시 읽습니다.')
+                self.retry_at = time.monotonic() + 3.0
+                self.update_controls()
+        elif not self.values and time.monotonic() >= self.retry_at and self.reader.service_is_ready():
+            self.refresh()
+
+    def request(self, client, request, callback):
+        self.pending = (client.call_async(request), callback, time.monotonic() + 5.0)
+        self.update_controls()
+
+    def update_controls(self):
+        available = self.pending is None
+        self.refresh_button.setEnabled(available)
+        self.apply_button.setEnabled(available and bool(self.values))
+        for _, editor in self.fields.values():
+            editor.setEnabled(available and bool(self.values))
+
+    def refresh(self, success_message='현재 ROS 값'):
+        if not self.reader.service_is_ready():
+            self.values.clear()
+            self.update_controls()
+            self.status.setText('Jetson 파라미터 서비스 연결 중…')
+            return
+        self.status.setText('읽는 중…')
+        self.request(self.reader, GetParameters.Request(names=list(self.fields)),
+                     lambda reply: self.show_values(reply, success_message))
+
+    def show_values(self, reply, message):
+        values = list(map(parameter_value_to_python, reply.values))
+        if len(values) != len(self.fields) or any(
+            type(value) is not kind for value, (kind, _) in zip(values, self.fields.values())
+        ):
+            self.values.clear()
+            raise ValueError('대상 노드에서 지정한 파라미터를 읽지 못했습니다.')
+        self.values = dict(zip(self.fields, values))
+        for name, (kind, editor) in self.fields.items():
+            if kind is bool:
+                editor.setChecked(self.values[name])
+            else:
+                editor.setText(str(self.values[name]))
+        self.status.setText(message)
+
+    def apply(self):
+        changed = []
+        for name, (kind, editor) in self.fields.items():
+            try:
+                value = editor.isChecked() if kind is bool else kind(editor.text())
+                if kind is float and not math.isfinite(value):
+                    raise ValueError
+            except ValueError:
+                self.status.setText(f'{name} 값이 올바르지 않습니다.')
+                return
+            if value != self.values[name]:
+                changed.append(Parameter(name, value=value).to_parameter_msg())
+        if not changed:
+            self.status.setText('변경된 값이 없습니다.')
+            return
+        if not self.writer.service_is_ready():
+            self.status.setText('Jetson 적용 서비스에 연결할 수 없습니다.')
+            return
+        self.status.setText('적용 중…')
+        self.request(self.writer, SetParametersAtomically.Request(parameters=changed),
+                     self.verify_write)
+
+    def verify_write(self, reply):
+        if reply.result.successful:
+            self.refresh('적용 후 Jetson에서 다시 읽었습니다.')
+        else:
+            self.status.setText(f'Jetson이 변경을 거부했습니다. {reply.result.reason}')
+
+    def shutdown(self):
+        self.timer.stop()
+        if self.pending:
+            self.pending[0].cancel()
+        self.node.destroy_client(self.reader)
+        self.node.destroy_client(self.writer)
+
+
+class LocalTuningPanel(QWidget):
+    sig_sysmsg = Signal(str)
+
+    def __init__(self, context):
+        super().__init__()
+        self.setObjectName('Tron2LocalTuning')
+        self.setWindowTitle('로컬회피')
+        QTimer.singleShot(0, lambda: self.window().setWindowTitle(self.windowTitle()))
+        self.setMinimumWidth(450)
+        self.groups = tuple(
+            ParameterGroup(context.node, title, target, prefix, fields)
+            for title, target, prefix, fields in LOCAL_GROUPS
+        )
+        layout = QVBoxLayout(self)
+        for group in self.groups:
+            layout.addWidget(group)
+
+    def shutdown(self):
+        for group in self.groups:
+            group.shutdown()
+
+    def save_settings(self, plugin_settings, instance_settings):
+        pass
+
+    def restore_settings(self, plugin_settings, instance_settings):
+        pass
+
+
+class LocalTuningContainer(param_plugin.PluginContainerWidget):
+    def __init__(self, widget, show_messages, show_progress):
+        super().__init__(widget, False, False)
+
+
+if __name__ == '__main__':
+    # Keep the installed rqt shell and plugin lifecycle for both ROS distributions.
+    param_plugin.ParamWidget = LocalTuningPanel
+    param_plugin.PluginContainerWidget = LocalTuningContainer
+    raise SystemExit(Main(settings_filename='lkt_rqt_local_costmap_tunner').main(standalone='rqt_reconfigure'))

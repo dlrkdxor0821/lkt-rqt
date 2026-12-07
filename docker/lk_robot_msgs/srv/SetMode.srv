@@ -1,0 +1,8 @@
+# SetMode — task_fsm.yaml 또는 robot_mode_fsm.yaml 의 trigger 명령 호출.
+# trigger 가 task FSM 에 있으면 action_status 전이, robot_mode FSM 에 있으면 posture 전이.
+# 두 FSM 의 trigger 이름 충돌 시 task FSM 우선 (state_manager._handle_set_mode).
+
+string trigger    # 예: "MOVE", "PATROLLING", "MOVE_BASE_SUCCEEDED", "ENTER_WALK", "STAND"
+---
+bool success
+string message    # 실패 시 사유 (알 수 없는 trigger / 현재 상태에서 허용 X / FSM 미로드 등)

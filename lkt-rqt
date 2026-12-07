@@ -5,11 +5,12 @@
 #   3) 종료 시 원래 Wi-Fi 로 복귀(물어봄)
 #
 # 사용: lkt-rqt [-p] <SET> <PRESET>   예) lkt-rqt -p default rqt-cmd_vel-plot
+#       lkt-rqt -p outdoor            → outdoor 기본 rqt 화면
 #       lkt-rqt <SET> <PRESET>        (positional 도 동일)
 #       lkt-rqt <PRESET>             → default SET 의 프리셋 (예: lkt-rqt rqt-anchor)
 #       lkt-rqt                      → default rqt (바닐라)
 #       lkt-rqt --net-only           네트워크만 확인
-#   SET    = rqt_home/<SET>/ 폴더 (현재 default 하나)
+#   SET    = rqt_home/<SET>/ 폴더 (default, outdoor)
 #   PRESET = 그 폴더의 실행 파일 (rqt / rqt-reconfigure / rqt-anchor / rqt-cmd_vel-plot)
 set -uo pipefail
 
@@ -20,13 +21,23 @@ say(){ printf '\033[36m[lkt-rqt]\033[0m %s\n' "$*"; }
 err(){ printf '\033[31m[lkt-rqt]\033[0m %s\n' "$*" >&2; }
 
 NET_ONLY=0; SET="default"; PRESET="rqt"
-[ "${1:-}" = "-p" ] && shift      # -p: 뒤의 <SET> <PRESET> 명시 마커(선택)
+case "${1:-}" in
+  -p) shift ;;
+  -p?*) set -- "${1#-p}" "${@:2}" ;;
+esac
 if [ "${1:-}" = "--net-only" ]; then
   NET_ONLY=1
 elif [ "$#" -ge 2 ]; then
   SET="$1"; PRESET="$2"
 elif [ "$#" -eq 1 ]; then
-  PRESET="$1"          # 1개만 주면 default SET 의 프리셋으로
+  if [ "$1" = outdoor ]; then
+    SET=outdoor
+    PRESET=fullstack
+  elif [ -x "$REPO/rqt_home/$1/rqt" ]; then
+    SET="$1"
+  else
+    PRESET="$1"
+  fi
 fi
 
 [ -f "$CONF" ] || { err "config.env 없음: $CONF  (cp rqt_home/config.env.example rqt_home/config.env)"; exit 2; }
@@ -114,12 +125,29 @@ fi
 
 [ "$NET_ONLY" = 1 ] && { say "네트워크만 확인하고 종료"; exit 0; }
 
+# The snapshot directory is created by the desktop user before Docker sees it.
+LKT_HOST_PARAMETER_HOME="${LKT_HOST_PARAMETER_HOME:-$HOME/lkt-rqt/params}"
+mkdir -p -- "$LKT_HOST_PARAMETER_HOME" || exit 1
+LKT_HOST_PARAMETER_HOME="$(realpath -- "$LKT_HOST_PARAMETER_HOME")" || exit 1
+export LKT_HOST_PARAMETER_HOME
+
 # --- 컨테이너 ---
 if ! docker ps -a --format '{{.Names}}' | grep -qx lkt-rqt; then
   say "컨테이너 없음 — 빌드/생성(docker compose up -d)…"
   ( cd "$REPO" && docker compose up -d ) || { err "compose 실패"; exit 1; }
 fi
-docker start lkt-rqt >/dev/null 2>&1 || true
+if [ "$SET" = outdoor ]; then
+  bound_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/root/lkt-params"}}{{.Source}}{{end}}{{end}}' lkt-rqt) || exit 1
+  if [ "$bound_dir" != "$LKT_HOST_PARAMETER_HOME" ]; then
+    # Existing sessions can have unsaved drafts. Open a separate container with
+    # the new bind mount instead of recreating their running service.
+    cd "$REPO" || exit 1
+    exec docker compose run --rm --no-deps \
+      -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
+      lkt-rqt /root/rqt/launch.sh "/root/rqt/$SET/$PRESET"
+  fi
+fi
+docker start lkt-rqt >/dev/null || exit 1
 
 say "rqt 실행: set=$SET  preset=$PRESET  domain=${ROS_DOMAIN_ID:-?}  peer=${ROBOT_IP:-?}"
 exec docker exec -it \

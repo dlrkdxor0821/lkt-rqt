@@ -18,6 +18,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-pyqt5 \
     && rm -rf /var/lib/apt/lists/*
 
+# Build the robot wire interfaces for this image's CPU architecture.
+COPY docker/lk_robot_msgs/ /tmp/rqt-interfaces/src/lk_robot_msgs/
+RUN source /opt/ros/humble/setup.bash \
+    && cd /tmp/rqt-interfaces \
+    && colcon build --merge-install --install-base /opt/lkt-rqt-interfaces --cmake-args -DBUILD_TESTING=OFF \
+    && cd / && rm -rf /tmp/rqt-interfaces
+
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

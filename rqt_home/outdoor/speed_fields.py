@@ -77,6 +77,10 @@ SPEED_GROUPS = LINEAR_SPEED_GROUPS + [
         Field("FollowPath.PathFollowCritic.forward_progress_enabled", bool, "전방 경로 진행 보정",
               note="경로를 따라 앞으로 진행하는 후보를 선호합니다. 전진 속도 강제 기능은 아닙니다."),
     ]),
+    ("횡단보도", "횡단 중 속도", "/navigation_safety_governor", [
+        Field("crosswalk_cruise_target_velocity", float, "횡단 순항 목표 [m/s]", low=0.0, step=0.01, show_kmh=True),
+        Field("crosswalk_FollowPath.vx_max", float, "횡단 속도 상한 [m/s]", low=0.000001, step=0.01, show_kmh=True),
+    ]),
     ("장애물 회피", "로컬 회피 CostCritic (MPPI)", CONTROLLER, [
         Field("FollowPath.CostCritic.enabled", bool, "로컬 장애물 회피 켜짐",
               note="costmap 비용을 MPPI 궤적 점수에 반영. 꺼지면 로컬 회피 없음."),

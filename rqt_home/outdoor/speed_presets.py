@@ -3,14 +3,24 @@ from pathlib import Path
 
 import yaml
 
-from speed_fields import (ALLOW_PATH_REVERSE, CONTROLLER, LINEAR_SPEED_GROUPS, REVERSE_ONLY,
+from speed_fields import (ALLOW_PATH_REVERSE, CONTROLLER, LINEAR_SPEED_GROUPS, REVERSE_ONLY, SPEED_GROUPS,
                           VX_MIN, YAW_SAMPLING, PATH_ALIGN_WEIGHT, PATH_ANGLE_WEIGHT)
 
 
 PRESET_DIR = Path(__file__).resolve().parent / 'param'
+DEFAULT_PRESET = 'default-preset.yaml'
+PRESET_SUBDIRECTORIES = ('tests', 'experimental')
 OPTIONAL_CONTROLLER_FIELDS = {field.name: field for field in
                               (ALLOW_PATH_REVERSE, REVERSE_ONLY, VX_MIN, YAW_SAMPLING,
                                PATH_ALIGN_WEIGHT, PATH_ANGLE_WEIGHT)}
+OPTIONAL_CONTROLLER_FIELDS.update(
+    (field.name, field) for _, _, node, fields in SPEED_GROUPS if node == CONTROLLER
+    for field in fields if field.name.startswith('FollowPath.CostCritic.')
+)
+OPTIONAL_GOVERNOR_FIELDS = {
+    field.name: field for section, _, node, fields in SPEED_GROUPS
+    if section == '횡단보도' and node == '/navigation_safety_governor' for field in fields
+}
 PRESET_FIELDS = {}
 for section, _, node, fields in LINEAR_SPEED_GROUPS:
     if section == '속도':
@@ -32,9 +42,26 @@ class _PresetLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
+def _preset_name(name):
+    if not isinstance(name, str) or '\\' in name or '\0' in name:
+        return False
+    parts = name.split('/')
+    return ((len(parts) == 1 or (len(parts) == 2 and parts[0] in PRESET_SUBDIRECTORIES))
+            and Path(parts[-1]).suffix == '.yaml')
+
+
 def list_presets(directory=None):
-    folder = PRESET_DIR if directory is None else Path(directory)
-    return sorted(path.name for path in folder.glob('*.yaml') if path.is_file())
+    """List regular YAML files by name relative to the preset root."""
+    folder = (PRESET_DIR if directory is None else Path(directory)).resolve()
+    names = []
+    for location in (folder, *(folder / name for name in PRESET_SUBDIRECTORIES)):
+        if location.is_symlink() or not location.is_dir():
+            continue
+        for path in location.glob('*.yaml'):
+            name = path.relative_to(folder).as_posix()
+            if _preset_name(name) and not path.is_symlink() and path.is_file():
+                names.append(name)
+    return sorted(names)
 
 
 def _check_keys(mapping, expected, context):
@@ -72,23 +99,88 @@ def _field_value(field, value):
     return value
 
 
-def load_preset(name, directory=None):
-    folder = PRESET_DIR if directory is None else Path(directory)
-    if not isinstance(name, str) or Path(name).name != name or Path(name).suffix != '.yaml':
+def _read_preset(name, directory):
+    folder = (PRESET_DIR if directory is None else Path(directory)).resolve()
+    if not _preset_name(name):
         raise ValueError('프리셋 목록에서 YAML 파일 이름을 선택하세요.')
     path = folder / name
+    if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('프리셋 폴더의 일반 YAML 파일을 선택하세요.')
     try:
         with path.open(encoding='utf-8') as stream:
             document = yaml.load(stream, Loader=_PresetLoader)
     except yaml.YAMLError as exc:
         raise ValueError(f'{name}의 YAML 형식이 잘못되었습니다. {exc}') from exc
-    _check_keys(document, PRESET_FIELDS, name)
+    if not isinstance(document, dict) or not document:
+        raise ValueError(f'{name}: ROS 노드별 파라미터 매핑이 필요합니다.')
+    _check_keys(document, PRESET_FIELDS.keys() & document.keys(), name)
     values = {}
     for node, fields in PRESET_FIELDS.items():
-        _check_keys(document[node], {'ros__parameters'}, node)
-        params = document[node]['ros__parameters']
-        if node == CONTROLLER and isinstance(params, dict):
-            fields = fields | {key: spec for key, spec in OPTIONAL_CONTROLLER_FIELDS.items() if key in params}
-        _check_keys(params, fields, node)
-        values[node] = {key: _field_value(field, params[key]) for key, field in fields.items()}
+        if node not in document:
+            continue
+        entry = document[node]
+        _check_keys(entry, {'ros__parameters'}, node)
+        if node == CONTROLLER:
+            fields = fields | OPTIONAL_CONTROLLER_FIELDS
+        elif node == '/navigation_safety_governor':
+            fields = fields | OPTIONAL_GOVERNOR_FIELDS
+        values[node] = _read_parameters(entry['ros__parameters'], fields, node)
     return values
+
+
+def _read_parameters(params, fields, node):
+    values = {}
+
+    def visit(group, prefix=''):
+        if not isinstance(group, dict) or not group:
+            raise ValueError(f'{node} · {prefix or "ros__parameters"}: 비어 있지 않은 YAML 매핑이 필요합니다.')
+        for key, value in group.items():
+            name = prefix + key
+            if isinstance(value, dict) and any(allowed.startswith(name + '.') for allowed in fields):
+                visit(value, name + '.')
+            elif not key or name not in fields:
+                raise ValueError(f'{node}: 알 수 없는 키: {name}')
+            elif name in values:
+                raise ValueError(f'{node}: 중복 파라미터: {name}')
+            else:
+                values[name] = _field_value(fields[name], value)
+
+    visit(params)
+    return {name: values[name] for name in fields if name in values}
+
+
+def _complete(values):
+    return all(fields.keys() <= values.get(node, {}).keys() for node, fields in PRESET_FIELDS.items())
+
+
+def _load_default(directory=None):
+    values = _read_preset(DEFAULT_PRESET, directory)
+    for node, fields in PRESET_FIELDS.items():
+        params = values.get(node, {})
+        _check_keys(params, fields.keys() | params.keys(), f'{DEFAULT_PRESET} · {node}')
+    return values
+
+
+def load_preset(name, directory=None, *, inherit_default=True):
+    """Load effective preset values, or only explicit values for live staging."""
+    if name == DEFAULT_PRESET:
+        return _load_default(directory)
+    values = _read_preset(name, directory)
+    if not inherit_default or _complete(values):
+        return values
+    return {node: params | values.get(node, {}) for node, params in _load_default().items()}
+
+
+def diff_preset(name, directory=None):
+    """Return changed values as {node: {parameter: (default, effective)}}."""
+    baseline = _load_default()
+    effective = load_preset(name, directory)
+    differences = {}
+    for node, params in effective.items():
+        default = baseline[node]
+        changes = {key: (default.get(key), params.get(key))
+                   for key in sorted(default.keys() | params.keys())
+                   if default.get(key) != params.get(key)}
+        if changes:
+            differences[node] = changes
+    return differences

@@ -6,3 +6,4 @@ rqt_home/.generated/
 *.log
 __pycache__/
 *.pyc
+.omx/

@@ -33,12 +33,18 @@ PERSON_STOP_FIELDS = (
     Field('person_clear_confirm_sec', float, '사람 미감지 후 정지 해제 대기시간 [초]', low=0.0, step=0.1,
           note='미감지가 연속으로 확인되어야 사람 정지가 풀립니다. 0초는 첫 유효한 미감지 보고에 해제합니다.'),
 )
+CROSSWALK_PERSON_FIELDS = (
+    Field('crosswalk_person_stop_distance', float, '횡단 중 사람 정지 거리 [m]', low=0.000001, step=0.1),
+    Field('crosswalk_person_clear_confirm_sec', float, '횡단 중 사람 미감지 후 해제 [초]', low=0.0, step=0.1),
+)
 PERSON_STOP_CONSTRAINT = 'runtime_person_proximity_v1'
 RUNTIME_CONSTRAINTS = {
     PERSON_STOP_NODE: {
         'enable_person_proximity_stop': PERSON_STOP_CONSTRAINT,
         'person_stop_distance': PERSON_STOP_CONSTRAINT,
         'person_clear_confirm_sec': 'runtime_person_clear_confirm_v1',
+        'crosswalk_person_stop_distance': PERSON_STOP_CONSTRAINT,
+        'crosswalk_person_clear_confirm_sec': 'runtime_person_clear_confirm_v1',
     },
     ANGULAR_SMOOTHER_NODE: {
         **{f.name: 'runtime_angular_smoother_v1' for f in ANGULAR_SMOOTHER_FIELDS},
@@ -397,7 +403,7 @@ class Fullstack(Plugin):
         person_form = QFormLayout(person_group)
         person_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.targets[PERSON_STOP_NODE] = governor = NodeParameters(self.node, PERSON_STOP_NODE)
-        for spec in PERSON_STOP_FIELDS:
+        for spec in (*PERSON_STOP_FIELDS, *CROSSWALK_PERSON_FIELDS):
             governor.rows[spec.name] = ParameterRow(spec, person_form, self.refresh)
         stack.addWidget(person_group)
         sections = {}

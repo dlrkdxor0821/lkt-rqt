@@ -30,12 +30,30 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 ./lkt-rqt rqt-reconfigure   # 전체 파라미터 튜너 (모든 노드)
 ./lkt-rqt rqt-anchor        # anchor/estop 커스텀 튜너 GUI
 ./lkt-rqt rqt-cmd_vel-plot  # 속도 추종 진단 plot (명령 vs odom)
+./lkt-rqt -p outdoor        # 후진 / 속도 / anchor / local params 세로 섹션
+./lkt-rqt -p outdoor fullstack  # outdoor의 유일한 프리셋을 이름으로 열기
 ./lkt-rqt --net-only        # 네트워크만 확인
 ```
 
-다른 Wi-Fi에서 속도 그래프를 보려면 `rqt_home/config.env`에 `PLOT_SSH_TARGET="jetson@100.67.230.85"`를 설정하고 `./lkt-rqt -p outdoor rqt-cmd_vel-plot`을 실행한다. Tailscale, SSH X11 전달, 실행 중인 Jetson의 `lk_tron_ros2_cheongju` 컨테이너가 필요하다. 그래프 창은 1200×700 크기로 열린다.
+다른 Wi-Fi에서 속도 그래프를 보려면 `rqt_home/config.env`에 `PLOT_SSH_TARGET="jetson@100.67.230.85"`를 설정하고 평소처럼 `./lkt-rqt -p outdoor rqt-cmd_vel-plot`을 실행한다. 이 경로에는 Tailscale, SSH X11 전달, 실행 중인 Jetson의 `lk_tron_ros2_cheongju` 컨테이너가 필요하다. 그래프 창은 1200×700 크기로 열린다.
 
-프리셋은 `rqt_home/default/` 의 실행 파일. 처음 실행 시 `docker compose up -d` 로 이미지 빌드 + 컨테이너 생성, 이후 재사용.
+프리셋은 `rqt_home/<SET>/`의 실행 파일. 처음 실행 시 `docker compose up -d` 로 이미지 빌드 + 컨테이너 생성, 이후 재사용.
+
+outdoor fullstack의 **불러오기**는 편집값을 로봇의 현재 ROS 값으로 되돌린다. 체크박스나 숫자를 바꾸면 **미저장**으로 표시되고, **저장**을 눌렀을 때만 변경한 항목을 전송하고 다시 읽어 확인한다. 저장 대상은 실행 중인 노드다. 재시작하면 시작 설정이 적용된다. Jetson-004의 순항 목표는 `/navigation_safety_governor.cruise_target_velocity`에서 바꾸며 지도·안전 상한이 계속 적용된다. 스무더 5개 설정과 anchor의 odom 폴백도 실행 중 저장할 수 있다.
+
+fullstack 최상단의 **비상정지**에는 조회 시각, 물리 ESTOP, 제어 모드, 운영 상태가 표시된다. **AUTO 요청** 또는 **MANUAL 요청**을 누르면 `/robot/set_mode`에 해당 모드를 한 번 요청하고, `/robot/state`에서 전환 결과를 확인한다. 물리 버튼이 눌렸거나 상태가 확인되지 않으면 AUTO 요청은 비활성화된다.
+
+그 아래 **비상정지 반응 모드**는 `/tron_robot_client`의 `estop_reaction`을 세 가지 중 하나로 고르는 상호배타 체크박스다. `없음`은 비상정지 중 부가 동작 없이 선 채 interlock만 유지한다. `위치 유지`는 비상정지 중 진입 지점으로 위치 보정을 홀드한다(기존 estop_hold). `앉기→기립`은 버튼을 누르면 앉고(`request_sitdown`), 앉음 확인 후 `estop_sit_rise_delay_s`(기본 2.5초) 뒤 중간자세(`request_stand_mode`)로 올라와 유지하며, 풀면 `estop_sit_standup_delay_s`(기본 2초) 뒤에 일어선다(`request_walk_mode`, 완전 기립·주행가능). 대기 중 다시 누르면 앉기부터 다시 시작한다. 어느 모드든 제어 모드 MANUAL 전환·경로 중단·미션 비수락은 그대로다. 체크는 **미저장 상태로만 표시**되고, 상단 **저장**을 눌러야 로봇에 적용되며 **불러오기**는 체크를 로봇의 현재값으로 되돌린다.
+
+**홈에 저장** 및 **홈에서 불러오기**의 기본 폴더는 노트북 사용자의 `~/lkt-rqt/params`다. `LKT_HOST_PARAMETER_HOME`으로 폴더를 지정할 수도 있다. 호스트 런처가 폴더를 만들고, 컨테이너에는 이 폴더만 `/root/lkt-params`로 연결한다. 기존 컨테이너에 이 연결이 없으면 다음 outdoor 실행은 별도 일회용 컨테이너에서 열려 이전 창의 편집값을 유지한다.
+
+**속도 프리셋**에서 `outdoor/param`의 YAML을 고르면 파일에 지정된 값이 화면에 채워진다. **저장**을 누르면 로봇 현재값과 다른 항목만 전송한다. **현재 적용**은 3개 노드에서 읽은 값과 각 파일의 항목을 비교한 결과다. 여러 파일의 값이 같으면 모두 표시하고, 이 창에서 하나를 선택해 저장까지 확인하면 그 이름을 표시한다. `직접 설정`은 일치하는 파일이 없다는 뜻이다.
+
+E-stop 중 위치 보정(anchor) on/off 는 위 **비상정지 반응 모드**의 `위치 유지`로 이관됐다(기존 `estop_hold_enabled` 체크박스 제거 — robot 측 estop_hold 로직은 `위치 유지` 모드로 잔존). 평상시 앵커(`/tron_idle_anchor_hold`)의 `enabled`는 이와 독립적으로 편집한다.
+
+### 사람 근접 정지와 각속도
+
+사람 근접 정지 패널에서는 카메라 정지 활성 여부, 정지 거리, 연속 미감지 대기시간(`person_clear_confirm_sec`, 초)을 편집한다. 대기시간을 변경하면 이미 기다린 시간을 새 기준과 비교한다. 다시 감지하거나 보고의 유효 시간이 지나면 대기시간을 다시 센다. 속도 패널에서는 MPPI의 `wz_std`, `wz_max`, `az_max` 및 SDK 스무더의 `twist_angular_accel_alpha`, `twist_angular_decel_alpha`를 편집한다. 모두 **저장**으로 적용한다. 실행 중 변경을 지원하지 않는 governor 또는 SDK 버전의 해당 항목은 조회 전용으로 표시된다. 속도 프리셋은 선속도 관련 13개를 관리한다. 기본 프리셋은 회전 샘플링 폭 `FollowPath.wz_std=1.0`과 자동 후진 허용 여부 `FollowPath.CruiseVelocityCritic.allow_path_reverse=false`도 설정한다. 전체 편집값은 **홈에 저장**으로 보관한다.
 
 ### 프리셋
 
@@ -44,23 +62,23 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 | `rqt` | 바닐라 rqt (기본). 원하는 플러그인 직접 로드 |
 | `rqt-reconfigure` | `rqt_reconfigure` — 모든 노드 파라미터 |
 | `rqt-anchor` | `/tron_idle_anchor_hold` 표+yaw보상 param 커스텀 튜너. 편집→노랑, **[적용]**→`ros2 param set` 후 읽어 대조→초록(확인)/빨강(실패) |
+| `rqt-local-costmap-tunner` | 로컬회피 패널. MPPI CostCritic과 로컬 코스트맵 Inflation의 현재 값을 읽고 그룹별로 적용한다. |
 | `rqt-cmd_vel-plot` | 속도 추종 진단 `rqt_plot` — 명령 vs 측정 linear.x 동시 표시 |
 
 ### rqt-cmd_vel-plot 토픽
 
 | 토픽 (field) | 의미 |
 |---|---|
-| `/cmd_vel_nav/linear/x` | Nav2(MPPI) 명령 (collision_monitor 통과분) |
-| `/cmd_vel/linear/x` | twist_mux 중재 후 로봇에 가는 최종 명령 |
-| `/Odometry/twist/twist/linear/x` | 측정 속도 (FAST-LIO 라이다 odom = 실제 지면) |
-| `/tron/odom/twist/twist/linear/x` | 측정 속도 (바퀴 dq synth odom) |
+| `/navigation/target_velocity/data` | 목표 전진 속도 |
+| `/cmd_vel_nav/linear/x` | 평지 Nav2 MPPI가 낸 전진 명령 |
+| `/cmd_vel/linear/x` | `twist_mux`가 선택한 명령. 로봇 내부 스무더의 입력 |
+| `/tron/odom/twist/twist/linear/x` | `tronspeed`에 표시되는 로봇의 전진 속도 추정값 |
+| `/debug/tron_robot_client/request_twist/twist/linear/x` | 로봇 클라이언트가 SDK에 송신한 전진 속도 명령 |
 
-> 이 시스템엔 Nav2 `velocity_smoother`(/cmd_vel_smoothed) 가 없다. 속도 smoothing 은
-> `tron_robot_client` 내부 EMA(토픽 미발행)로 처리되므로 그 대신 `/cmd_vel`(최종 명령) 을 본다.
+그래프 우측 상단에 `/tron/odom` 전진 속도를 `속도: ... km/h / ... m/s` 형식으로 크게 표시한다. 후진은 음수다. 첫 메시지 전에는 `속도: 데이터 없음`, 수신이 0.5초 넘게 끊기면 `속도: 수신 중단`으로 표시된다. outdoor 그래프는 최근 2초 평균을 표시한다.
 
-**진단:** 명령(`/cmd_vel*`)은 평평한데 odom 만 출렁 → 하위 보행/모터 추종 문제. 명령 자체가 출렁 → MPPI 튜닝(`vx_std`↓, `PathFollowCritic` weight↑, `batch_size`↑/`temperature`↓ 등).
-
-그래프 우측 상단에는 `/tron/odom` 속도가 `속도: ... km/h / ... m/s` 형식으로 크게 표시된다. outdoor 그래프는 최근 2초 평균을 사용한다. 메시지가 없으면 `속도: 데이터 없음`, 0.5초 넘게 끊기면 `속도: 수신 중단`으로 표시된다.
+단위는 m/s다. 연파란색 `Target 90%`와 `Target 110%` 선은 목표 토픽 값이 바뀔 때 함께 움직인다. 목표가 3 km/h이면 두 선은 0.750 m/s와 0.917 m/s다.
+가로축은 실행할 때마다 최근 2.4초를 표시하도록 설정된다. 3 km/h로 2 m를 이동하는 시간이다.
 
 ## 구조
 
@@ -72,7 +90,7 @@ rqt_home/
   cyclonedds.unicast.xml.tmpl   DDS peer 템플릿
   launch.sh            컨테이너 공통 런처 — config.env 로 DDS env 세팅 후 명령 exec
   default/             프리셋 (rviz 의 default/*.rviz 와 동일 위치 개념)
-    rqt / rqt-reconfigure / rqt-anchor / rqt-cmd_vel-plot
+    rqt / rqt-reconfigure / rqt-anchor / rqt-cmd_vel-plot / rqt-local-costmap-tunner
     anchor_tune_gui.py anchor 커스텀 튜너 GUI
 lkt-rqt                호스트 런처 (Wi-Fi→컨테이너→docker exec default/<PRESET>)
 completion/lkt-rqt.bash

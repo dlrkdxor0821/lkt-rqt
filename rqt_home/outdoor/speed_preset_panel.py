@@ -6,7 +6,7 @@ from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
 
 from speed_fields import CONTROLLER
-from speed_presets import OPTIONAL_CONTROLLER_FIELDS, PRESET_FIELDS, list_presets, load_preset
+from speed_presets import OPTIONAL_CONTROLLER_FIELDS, OPTIONAL_GOVERNOR_FIELDS, PRESET_FIELDS, list_presets, load_preset
 
 
 class SpeedPresetPanel(QWidget):
@@ -20,10 +20,12 @@ class SpeedPresetPanel(QWidget):
         self.combo = QComboBox()
         self.combo.setObjectName('speedPresetSelector')
         self.combo.addItem('프리셋 선택')
+        self.combo.setToolTip('프리셋에 지정된 값만 편집합니다. 저장은 노드별 런타임 변경이며 재시작 시 유지되지 않습니다.')
         self.combo.model().item(0).setEnabled(False)
         for name in list_presets():
             try:
-                self.files[name] = load_preset(name)
+                # Stage and match only the listed fields. Inherited defaults are for offline diffs.
+                self.files[name] = load_preset(name, inherit_default=False)
             except (OSError, ValueError) as error:
                 self.combo.addItem(name)
                 item = self.combo.model().item(self.combo.count() - 1)
@@ -33,9 +35,12 @@ class SpeedPresetPanel(QWidget):
                 self.combo.addItem(name, name)
         self.read_groups = [(node, fields) for node, fields in PRESET_FIELDS.items()]
         # Query optional keys separately: an undeclared key can empty a Humble response.
-        for key in OPTIONAL_CONTROLLER_FIELDS:
-            if any(key in values[CONTROLLER] for values in self.files.values()):
-                self.read_groups.append((CONTROLLER, (key,)))
+        self.optional_fields = {CONTROLLER: OPTIONAL_CONTROLLER_FIELDS,
+                                '/navigation_safety_governor': OPTIONAL_GOVERNOR_FIELDS}
+        for node, fields in self.optional_fields.items():
+            for key in fields:
+                if any(key in values.get(node, {}) for values in self.files.values()):
+                    self.read_groups.append((node, (key,)))
         self.status = QLabel('현재 적용 · 확인 대기')
         self.status.setObjectName('activeSpeedPreset')
         self.status.setWordWrap(True)
@@ -98,9 +103,10 @@ class SpeedPresetPanel(QWidget):
                 self.pending_rows.remove((row, value))
 
     def finish_save(self):
-        if self.applying and all(self.targets[n].job is None for n in PRESET_FIELDS):
+        nodes = self.selected_values
+        if self.applying and all(self.targets[n].job is None for n in nodes):
             self.applying = False
-            if all(not self.targets[n].failed for n in PRESET_FIELDS):
+            if all(not self.targets[n].failed for n in nodes):
                 self.confirming = self.selected
                 self.reset_selection()
             self.cancel_requests()
@@ -138,9 +144,9 @@ class SpeedPresetPanel(QWidget):
         try:
             for (node, fields), future in self.requests.items():
                 values = [parameter_value_to_python(v) for v in future.result().values]
-                if node == CONTROLLER and len(fields) == 1 and fields[0] in OPTIONAL_CONTROLLER_FIELDS:
-                    if len(values) == 1 and type(values[0]) is OPTIONAL_CONTROLLER_FIELDS[fields[0]].kind:
-                        observed[node].update(zip(fields, values))
+                if len(fields) == 1 and fields[0] in self.optional_fields.get(node, {}):
+                    if len(values) == 1 and type(values[0]) is self.optional_fields[node][fields[0]].kind:
+                        observed.setdefault(node, {}).update(zip(fields, values))
                     continue
                 if len(values) != len(fields) or any(type(v) is not PRESET_FIELDS[node][key].kind
                                                      for key, v in zip(fields, values)):
