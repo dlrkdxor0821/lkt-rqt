@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 # outdoor/rqt-cmd_vel-plot — 2초 이동평균 + plot-reference.yaml 매핑 기준선.
 # target 값을 매핑파일의 cruise 와 매칭해 프리셋별 평가 기준선(±10% 밴드 포함)으로 치환한다.
-# (default/hill→3.0km/h 선, max-speed→1.0m/s 선. 매칭 실패시 target 그대로 추종.)
+# (default/hill→3.0km/h, crosswalk/max-speed→5.0km/h 선.)
 # 모든 플롯 곡선과 속도 라벨을 최근 2초 트레일링 평균으로 표시한다(순간값 떨림 제거).
-from datetime import datetime, timezone
 import math
 import sys
 import time
 
 from nav_msgs.msg import Odometry
-from python_qt_binding.QtCore import QSettings, QTimer
-from python_qt_binding.QtGui import QColor, QFontDatabase
-from python_qt_binding.QtWidgets import QLabel
+from python_qt_binding.QtCore import QSettings, QTimer, Qt
+from python_qt_binding.QtGui import QColor
+from python_qt_binding.QtWidgets import QHBoxLayout, QLabel
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rqt_gui.main import Main
 from rqt_plot import plot
@@ -21,6 +20,7 @@ from rqt_plot.plot_widget import PlotWidget
 
 
 TARGET = "/navigation/target_velocity/data"
+NAV_CMD = "/cmd_vel_nav/linear/x"
 ODOM = "/tron/odom"
 TOPICS = (
     TARGET,
@@ -42,16 +42,18 @@ try:
     with open(_REF_PATH) as _f:
         _ref_cfg = yaml.safe_load(_f) or {}
     REF_TOL = float(_ref_cfg.get("tolerance", 0.03))
-    REF_MAP = [(float(r["cruise"]), float(r["line"])) for r in _ref_cfg.get("references", [])]
+    REF_MAP = [(float(r["cruise"]), float(r["line"]),
+                float(r["reverse_line"]) if "reverse_line" in r else None)
+               for r in _ref_cfg.get("references", [])]
 except Exception:
     REF_TOL, REF_MAP = 0.03, []
 
 
-def map_reference(value):
+def map_reference(value, reverse=False):
     """target(m/s) → 평가 기준선(m/s). 매핑파일 매칭 실패시 원값."""
-    for cruise, line in REF_MAP:
+    for cruise, line, reverse_line in REF_MAP:
         if abs(value - cruise) <= REF_TOL:
-            return line
+            return reverse_line if reverse and reverse_line is not None else line
     return value
 
 
@@ -85,12 +87,22 @@ class _Roll:
 class SpeedPlotWidget(PlotWidget):
     def __init__(self, node, **kwargs):
         super().__init__(node, **kwargs)
+        QTimer.singleShot(0, lambda: self.window().resize(1200, 700))
         self._sample = None
         self._roll = _Roll()  # 속도 라벨용 2초 평균
         self._speed_label = QLabel(self)
-        self._speed_label.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        self._speed_label.setToolTip("/tron/odom · UTC header stamp · twist.twist.linear.x · 2s avg")
-        self.layout().insertWidget(1, self._speed_label)
+        font = self._speed_label.font()
+        font.setPointSize(17)
+        font.setBold(True)
+        self._speed_label.setFont(font)
+        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._speed_label.setStyleSheet("background: #e8f0f8; border: 1px solid #c7d6e8; border-radius: 6px; padding: 4px 10px;")
+        self._speed_label.setToolTip("/tron/odom · twist.twist.linear.x · 2s avg")
+        speed_row = QHBoxLayout()
+        speed_row.setContentsMargins(8, 4, 8, 4)
+        speed_row.addStretch()
+        speed_row.addWidget(self._speed_label)
+        self.layout().insertLayout(1, speed_row)
         self._refresh_speed()
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -101,25 +113,22 @@ class SpeedPlotWidget(PlotWidget):
 
     def _receive_speed(self, msg):
         now = time.monotonic()
-        self._sample = (now, msg.header.stamp, msg.twist.twist.linear.x)
+        self._sample = (now, msg.twist.twist.linear.x)
         if math.isfinite(msg.twist.twist.linear.x):
             self._roll.feed([now], [msg.twist.twist.linear.x])
 
     def _refresh_speed(self):
         sample = self._sample
         if sample is None:
-            value = "NO DATA (/tron/odom)"
+            value = "속도: 데이터 없음"
         elif time.monotonic() - sample[0] > 0.5:
-            value = "STALE (/tron/odom)"
+            value = "속도: 수신 중단"
         else:
-            _, stamp, speed = sample
+            _, speed = sample
             avg = self._roll.mean(speed)  # 2초 평균(없으면 순간값)
-            when = datetime.fromtimestamp(stamp.sec, timezone.utc).replace(
-                microsecond=stamp.nanosec // 1000)
-            text = (f"{avg:+.3f} m/s  {avg * 3.6:+.3f} km/h  (inst {speed:+.3f})"
-                    if math.isfinite(speed) else "INVALID (/tron/odom)")
-            value = f"{when.isoformat(timespec='milliseconds')}  {text}"
-        self._speed_label.setText(f"tronspeed(2s avg)  {value}")
+            value = (f"속도: {avg * 3.6:+.2f} km/h / {avg:+.3f} m/s"
+                     if math.isfinite(speed) else "속도: 잘못된 값")
+        self._speed_label.setText(value)
 
 
 class SpeedDataPlot(DataPlot):
@@ -128,6 +137,7 @@ class SpeedDataPlot(DataPlot):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._rolls = {}
+        self._reverse = False
 
     def restore_settings(self, plugin_settings, instance_settings):
         super().restore_settings(plugin_settings, instance_settings)
@@ -136,7 +146,13 @@ class SpeedDataPlot(DataPlot):
 
     def _smooth(self, curve_id, data_x, data_y):
         if curve_id == TARGET:
-            return [map_reference(v) for v in data_y]  # 기준선은 평균 대신 매핑
+            return [map_reference(v, self._reverse) for v in data_y]  # 기준선은 평균 대신 매핑
+        if curve_id == NAV_CMD:
+            for velocity in data_y:
+                if velocity < -0.05:
+                    self._reverse = True
+                elif velocity > 0.05:
+                    self._reverse = False
         roll = self._rolls.get(curve_id)
         if roll is None:
             roll = self._rolls[curve_id] = _Roll()
@@ -166,6 +182,7 @@ class SpeedDataPlot(DataPlot):
         if curve_id is None:
             for roll in self._rolls.values():
                 roll.reset()
+            self._reverse = False
         elif curve_id in self._rolls:
             self._rolls[curve_id].reset()
         if curve_id == TARGET:

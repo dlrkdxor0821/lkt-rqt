@@ -1,12 +1,128 @@
-#!/usr/bin/env bash
-# 프리셋: 속도 추종 진단 plot — 명령 vs 측정 linear.x 동시 표시.
-#   /cmd_vel_nav              : Nav2(MPPI) 명령 (collision_monitor 통과분)
-#   /cmd_vel                  : twist_mux 중재 후 로봇에 가는 최종 명령
-#   /Odometry   twist.linear.x: 측정 속도 (FAST-LIO 라이다 odom = 실제 지면)
-#   /tron/odom  twist.linear.x: 측정 속도 (바퀴 dq synth odom)
-# 진단: 명령 평평한데 odom 출렁 → 하위 보행/모터 추종 문제 / 명령 출렁 → MPPI 튜닝.
-exec ros2 run rqt_plot rqt_plot \
-  /cmd_vel_nav/linear/x \
-  /cmd_vel/linear/x \
-  /Odometry/twist/twist/linear/x \
-  /tron/odom/twist/twist/linear/x
+#!/usr/bin/env python3
+import math
+import sys
+import time
+
+from nav_msgs.msg import Odometry
+from python_qt_binding.QtCore import QSettings, QTimer, Qt
+from python_qt_binding.QtGui import QColor
+from python_qt_binding.QtWidgets import QHBoxLayout, QLabel
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rqt_gui.main import Main
+from rqt_plot import plot
+from rqt_plot.data_plot import DataPlot
+from rqt_plot.plot import Plot
+from rqt_plot.plot_widget import PlotWidget
+
+
+TARGET = "/navigation/target_velocity/data"
+ODOM = "/tron/odom"
+TOPICS = (
+    TARGET,
+    "/cmd_vel_nav/linear/x",
+    "/cmd_vel/linear/x",
+    ODOM + "/twist/twist/linear/x",
+    "/debug/tron_robot_client/request_twist/twist/linear/x",
+)
+PLUGIN = "rqt_plot.plot.Plot"
+PROFILE = "lkt_cmd_vel_plot"
+PLOT_SETTINGS = "perspective/@rqt_plot__Plot/pluginmanager/plugin__rqt_plot__Plot__0/plugin"
+LIMITS = (("Target 90%", 0.9), ("Target 110%", 1.1))
+
+
+class SpeedPlotWidget(PlotWidget):
+    def __init__(self, node, **kwargs):
+        super().__init__(node, **kwargs)
+        QTimer.singleShot(0, lambda: self.window().resize(1200, 700))
+        self._sample = None
+        self._speed_label = QLabel(self)
+        font = self._speed_label.font()
+        font.setPointSize(17)
+        font.setBold(True)
+        self._speed_label.setFont(font)
+        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._speed_label.setStyleSheet("background: #e8f0f8; border: 1px solid #c7d6e8; border-radius: 6px; padding: 4px 10px;")
+        self._speed_label.setToolTip("/tron/odom · twist.twist.linear.x")
+        speed_row = QHBoxLayout()
+        speed_row.setContentsMargins(8, 4, 8, 4)
+        speed_row.addStretch()
+        speed_row.addWidget(self._speed_label)
+        self.layout().insertLayout(1, speed_row)
+        self._refresh_speed()
+
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        node.create_subscription(Odometry, ODOM, self._receive_speed, qos)
+        self._speed_timer = QTimer(self)
+        self._speed_timer.timeout.connect(self._refresh_speed)
+        self._speed_timer.start(100)
+
+    def _receive_speed(self, msg):
+        self._sample = (time.monotonic(), msg.twist.twist.linear.x)
+
+    def _refresh_speed(self):
+        sample = self._sample
+        if sample is None:
+            value = "속도: 데이터 없음"
+        elif time.monotonic() - sample[0] > 0.5:
+            value = "속도: 수신 중단"
+        else:
+            _, speed = sample
+            value = (f"속도: {speed * 3.6:+.2f} km/h / {speed:+.3f} m/s"
+                     if math.isfinite(speed) else "속도: 잘못된 값")
+        self._speed_label.setText(value)
+
+
+class SpeedDataPlot(DataPlot):
+    """Display tolerance curves with the timestamps of the target samples."""
+
+    def add_curve(self, curve_id, curve_name, data_x, data_y):
+        super().add_curve(curve_id, curve_name, data_x, data_y)
+        if curve_id == TARGET:
+            # Humble's add_curve selects a color from its palette by index.
+            palette, index = self._colors, self._color_index
+            self._colors = [QColor("#70b8e0")]
+            try:
+                for label, factor in LIMITS:
+                    super().add_curve(label, label, data_x, [v * factor for v in data_y])
+            finally:
+                self._colors, self._color_index = palette, index
+
+    def update_values(self, curve_id, values_x, values_y, sort_data=True):
+        super().update_values(curve_id, values_x, values_y, sort_data)
+        if curve_id == TARGET:
+            for label, factor in LIMITS:
+                super().update_values(label, values_x, [v * factor for v in values_y], sort_data)
+
+    def clear_values(self, curve_id=None):
+        super().clear_values(curve_id)
+        if curve_id == TARGET:
+            for label, _ in LIMITS:
+                super().clear_values(label)
+
+    def remove_curve(self, curve_id):
+        super().remove_curve(curve_id)
+        if curve_id == TARGET:
+            for label, _ in LIMITS:
+                super().remove_curve(label)
+
+
+def main():
+    # Travelling 2 m at 3 km/h takes 2.4 seconds.
+    preset = QSettings(QSettings.IniFormat, QSettings.UserScope, "ros.org", PROFILE)
+    preset.setValue(f"{PLOT_SETTINGS}/x_limits", [0.0, 2.4])
+    preset.setValue(f"{PLOT_SETTINGS}/autoscroll", True)
+    preset.sync()
+
+    # The standalone plugin constructs its plot widget through this module.
+    plot.DataPlot = SpeedDataPlot
+    plot.PlotWidget = SpeedPlotWidget
+    gui = Main(filename=PLUGIN, settings_filename=PROFILE)
+    return gui.main(
+        argv=[sys.argv[0], "--empty", *TOPICS],
+        standalone=PLUGIN,
+        plugin_argument_provider=Plot.add_arguments,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

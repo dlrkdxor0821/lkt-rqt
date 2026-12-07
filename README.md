@@ -21,6 +21,7 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 | `LAPTOP_IFACE` | 노트북 Wi-Fi 인터페이스 (`nmcli device status`) |
 | `ROS_DOMAIN_ID` | 로봇과 동일해야 노드/토픽이 보임 (기본 43) |
 | `ROBOT_IP` | DDS unicast peer (PF망 10.192.1.x / tailscale 100.x) |
+| `PLOT_SSH_TARGET` | 다른 Wi-Fi에서 속도 그래프를 열 때 사용할 Jetson Tailscale SSH 주소. 설정하면 `rqt-cmd_vel-plot` 계열만 Jetson의 ROS 컨테이너에서 실행하고 창을 이 PC로 전달함 |
 
 ## 사용
 
@@ -31,6 +32,8 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 ./lkt-rqt rqt-cmd_vel-plot  # 속도 추종 진단 plot (명령 vs odom)
 ./lkt-rqt --net-only        # 네트워크만 확인
 ```
+
+다른 Wi-Fi에서 속도 그래프를 보려면 `rqt_home/config.env`에 `PLOT_SSH_TARGET="jetson@100.67.230.85"`를 설정하고 `./lkt-rqt -p outdoor rqt-cmd_vel-plot`을 실행한다. Tailscale, SSH X11 전달, 실행 중인 Jetson의 `lk_tron_ros2_cheongju` 컨테이너가 필요하다. 그래프 창은 1200×700 크기로 열린다.
 
 프리셋은 `rqt_home/default/` 의 실행 파일. 처음 실행 시 `docker compose up -d` 로 이미지 빌드 + 컨테이너 생성, 이후 재사용.
 
@@ -56,6 +59,8 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 > `tron_robot_client` 내부 EMA(토픽 미발행)로 처리되므로 그 대신 `/cmd_vel`(최종 명령) 을 본다.
 
 **진단:** 명령(`/cmd_vel*`)은 평평한데 odom 만 출렁 → 하위 보행/모터 추종 문제. 명령 자체가 출렁 → MPPI 튜닝(`vx_std`↓, `PathFollowCritic` weight↑, `batch_size`↑/`temperature`↓ 등).
+
+그래프 우측 상단에는 `/tron/odom` 속도가 `속도: ... km/h / ... m/s` 형식으로 크게 표시된다. outdoor 그래프는 최근 2초 평균을 사용한다. 메시지가 없으면 `속도: 데이터 없음`, 0.5초 넘게 끊기면 `속도: 수신 중단`으로 표시된다.
 
 ## 구조
 
