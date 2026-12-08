@@ -21,7 +21,6 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 | `LAPTOP_IFACE` | 노트북 Wi-Fi 인터페이스 (`nmcli device status`) |
 | `ROS_DOMAIN_ID` | 로봇과 동일해야 노드/토픽이 보임 (기본 43) |
 | `ROBOT_IP` | DDS unicast peer (PF망 10.192.1.x / tailscale 100.x) |
-| `PLOT_SSH_TARGET` | 다른 Wi-Fi에서 속도 그래프를 열 때 사용할 Jetson Tailscale SSH 주소. 설정하면 `rqt-cmd_vel-plot` 계열만 Jetson의 ROS 컨테이너에서 실행하고 창을 이 PC로 전달함 |
 
 ## 사용
 
@@ -34,8 +33,6 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 ./lkt-rqt -p outdoor fullstack  # outdoor의 유일한 프리셋을 이름으로 열기
 ./lkt-rqt --net-only        # 네트워크만 확인
 ```
-
-다른 Wi-Fi에서 속도 그래프를 보려면 `rqt_home/config.env`에 `PLOT_SSH_TARGET="jetson@100.67.230.85"`를 설정하고 평소처럼 `./lkt-rqt -p outdoor rqt-cmd_vel-plot`을 실행한다. 이 경로에는 Tailscale, SSH X11 전달, 실행 중인 Jetson의 `lk_tron_ros2_cheongju` 컨테이너가 필요하다. 그래프 창은 1200×700 크기로 열린다.
 
 프리셋은 `rqt_home/<SET>/`의 실행 파일. 처음 실행 시 `docker compose up -d` 로 이미지 빌드 + 컨테이너 생성, 이후 재사용.
 
@@ -75,7 +72,7 @@ E-stop 중 위치 보정(anchor) on/off 는 위 **비상정지 반응 모드**�
 | `/tron/odom/twist/twist/linear/x` | `tronspeed`에 표시되는 로봇의 전진 속도 추정값 |
 | `/debug/tron_robot_client/request_twist/twist/linear/x` | 로봇 클라이언트가 SDK에 송신한 전진 속도 명령 |
 
-그래프 우측 상단에 `/tron/odom` 전진 속도를 `속도: ... km/h / ... m/s` 형식으로 크게 표시한다. 후진은 음수다. 첫 메시지 전에는 `속도: 데이터 없음`, 수신이 0.5초 넘게 끊기면 `속도: 수신 중단`으로 표시된다. outdoor 그래프는 최근 2초 평균을 표시한다.
+그래프 위 `tronspeed` 줄에는 `/tron/odom` 메시지의 UTC 시각과 전진 속도가 m/s, km/h로 표시된다. 후진은 음수다. 첫 메시지 전에는 `NO DATA`, 수신이 0.5초 넘게 끊기면 `STALE`로 표시된다.
 
 단위는 m/s다. 연파란색 `Target 90%`와 `Target 110%` 선은 목표 토픽 값이 바뀔 때 함께 움직인다. 목표가 3 km/h이면 두 선은 0.750 m/s와 0.917 m/s다.
 가로축은 실행할 때마다 최근 2.4초를 표시하도록 설정된다. 3 km/h로 2 m를 이동하는 시간이다.

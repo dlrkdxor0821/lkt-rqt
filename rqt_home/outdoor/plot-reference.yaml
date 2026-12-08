@@ -5,7 +5,8 @@
 #
 #   default-preset      cruise 0.833333 → 기준선 3.0 km/h (0.833333)
 #   default-hill-preset cruise 0.9      → 기준선 3.0 km/h (처짐 보정 명령이라 평가선은 3.0)
-#   crosswalk/max-speed cruise 1.4722 → 기준선 5.0 km/h (1.3889 m/s)
+#   crosswalk-preset    cruise 1.3889   → 기준선 5.0 km/h (1.3889 m/s)
+#   max-speed-preset    cruise 1.4722   → 기준선 5.3 km/h (1.4722 m/s)
 tolerance: 0.03
 references:
   - cruise: 0.833333
@@ -15,7 +16,7 @@ references:
   - cruise: 1.1
     line: 1.0
   - cruise: 1.3889
-    line: 1.3889          # back 계열 전진 평가선 5.0 km/h
+    line: 1.3889          # 전진 crosswalk 평가선 5.0 km/h
     reverse_line: -0.8333 # 같은 cruise 값을 쓰는 후진 시험의 평가선
   - cruise: 1.4722
-    line: 1.3889          # crosswalk/max-speed 추종 평가선 5.0 km/h
+    line: 1.4722          # 전진 max-speed 평가선 5.3 km/h

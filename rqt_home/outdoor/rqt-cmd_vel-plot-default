@@ -3,14 +3,15 @@
 # 내부 target(/navigation/target_velocity) 을 hill 보정으로 올려도 기준선은 인증 목표(3.00)에 고정된다.
 # 고정값 변경: 환경변수 LKT_FIXED_TARGET_KMH (기본 3.0).
 # 모든 플롯 곡선과 속도 라벨을 최근 2초 트레일링 평균으로 표시한다(순간값 떨림 제거).
+from datetime import datetime, timezone
 import math
 import sys
 import time
 
 from nav_msgs.msg import Odometry
-from python_qt_binding.QtCore import QSettings, QTimer, Qt
-from python_qt_binding.QtGui import QColor
-from python_qt_binding.QtWidgets import QHBoxLayout, QLabel
+from python_qt_binding.QtCore import QSettings, QTimer
+from python_qt_binding.QtGui import QColor, QFontDatabase
+from python_qt_binding.QtWidgets import QLabel
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rqt_gui.main import Main
 from rqt_plot import plot
@@ -67,21 +68,12 @@ class _Roll:
 class SpeedPlotWidget(PlotWidget):
     def __init__(self, node, **kwargs):
         super().__init__(node, **kwargs)
-        QTimer.singleShot(0, lambda: self.window().resize(1200, 700))
         self._sample = None
         self._roll = _Roll()  # 속도 라벨용 2초 평균
         self._speed_label = QLabel(self)
-        font = self._speed_label.font()
-        base_size = font.pointSize()
-        font.setPointSize(base_size * 2 if base_size > 0 else 20)
-        self._speed_label.setFont(font)
-        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._speed_label.setToolTip("/tron/odom · twist.twist.linear.x · 2s avg")
-        speed_row = QHBoxLayout()
-        speed_row.setContentsMargins(8, 4, 8, 4)
-        speed_row.addStretch()
-        speed_row.addWidget(self._speed_label)
-        self.layout().insertLayout(1, speed_row)
+        self._speed_label.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self._speed_label.setToolTip("/tron/odom · UTC header stamp · twist.twist.linear.x · 2s avg")
+        self.layout().insertWidget(1, self._speed_label)
         self._refresh_speed()
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -92,22 +84,25 @@ class SpeedPlotWidget(PlotWidget):
 
     def _receive_speed(self, msg):
         now = time.monotonic()
-        self._sample = (now, msg.twist.twist.linear.x)
+        self._sample = (now, msg.header.stamp, msg.twist.twist.linear.x)
         if math.isfinite(msg.twist.twist.linear.x):
             self._roll.feed([now], [msg.twist.twist.linear.x])
 
     def _refresh_speed(self):
         sample = self._sample
         if sample is None:
-            value = "속도: 데이터 없음"
+            value = "NO DATA (/tron/odom)"
         elif time.monotonic() - sample[0] > 0.5:
-            value = "속도: 수신 중단"
+            value = "STALE (/tron/odom)"
         else:
-            _, speed = sample
+            _, stamp, speed = sample
             avg = self._roll.mean(speed)  # 2초 평균(없으면 순간값)
-            value = (f"속도: {avg * 3.6:+.2f} km/h / {avg:+.3f} m/s"
-                     if math.isfinite(speed) else "속도: 잘못된 값")
-        self._speed_label.setText(value)
+            when = datetime.fromtimestamp(stamp.sec, timezone.utc).replace(
+                microsecond=stamp.nanosec // 1000)
+            text = (f"{avg:+.3f} m/s  {avg * 3.6:+.3f} km/h  (inst {speed:+.3f})"
+                    if math.isfinite(speed) else "INVALID (/tron/odom)")
+            value = f"{when.isoformat(timespec='milliseconds')}  {text}"
+        self._speed_label.setText(f"tronspeed  {value}")
 
 
 class SpeedDataPlot(DataPlot):

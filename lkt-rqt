@@ -57,40 +57,6 @@ if [ "$NET_ONLY" != 1 ] && { [ ! -f "$PRESET_BIN" ] || [ ! -x "$PRESET_BIN" ]; }
   exit 2
 fi
 
-# Plot-only remote view: run against ROS on the robot and forward its window over SSH.
-# DDS discovery does not cross arbitrary Wi-Fi networks with this laptop's local profile.
-if [ -n "${PLOT_SSH_TARGET:-}" ] && [[ "$PRESET" = rqt-cmd_vel-plot* ]] && [ "$NET_ONLY" != 1 ]; then
-  case "$SET/$PRESET" in
-    default/rqt-cmd_vel-plot|outdoor/rqt-cmd_vel-plot|outdoor/rqt-cmd_vel-plot-default) ;;
-    *) err "원격 플롯을 지원하지 않는 프리셋: $SET/$PRESET"; exit 2 ;;
-  esac
-  say "원격 플롯 준비: $PLOT_SSH_TARGET ($SET/$PRESET)"
-  if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "$PLOT_SSH_TARGET" \
-    'docker inspect -f "{{.State.Running}}" lk_tron_ros2_cheongju' 2>/dev/null | grep -qx true; then
-    err "원격 ROS 컨테이너(lk_tron_ros2_cheongju)에 접속할 수 없음"
-    exit 1
-  fi
-  tar -C "$REPO/rqt_home" -cf - \
-    default/rqt-cmd_vel-plot outdoor/rqt-cmd_vel-plot \
-    outdoor/rqt-cmd_vel-plot-default outdoor/plot-reference.yaml |
-    ssh -o BatchMode=yes "$PLOT_SSH_TARGET" \
-      'docker exec -i lk_tron_ros2_cheongju tar -C /tmp -xf -' || exit 1
-  ssh -X -o BatchMode=yes "$PLOT_SSH_TARGET" bash -s -- "$SET" "$PRESET" "${ROS_DOMAIN_ID:-43}" <<'REMOTE_PLOT'
-set -euo pipefail
-set_name="$1"
-preset_name="$2"
-domain="$3"
-xauth_file=/tmp/lkt-rqt-plot-xauth
-xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' |
-  docker exec -i lk_tron_ros2_cheongju xauth -f "$xauth_file" nmerge -
-docker exec -e DISPLAY="$DISPLAY" -e XAUTHORITY="$xauth_file" \
-  -e ROS_DOMAIN_ID="$domain" -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
-  lk_tron_ros2_cheongju bash -lc \
-  'source /opt/ros/humble/setup.bash; exec "$1"' _ "/tmp/$set_name/$preset_name"
-REMOTE_PLOT
-  exit $?
-fi
-
 # --- Wi-Fi (SSID 설정돼 있을 때만) ---
 PREV_CONN=""
 if [ -n "${WIFI_SSID:-}" ]; then

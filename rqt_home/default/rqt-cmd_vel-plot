@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
+from datetime import datetime, timezone
 import math
 import sys
 import time
 
 from nav_msgs.msg import Odometry
-from python_qt_binding.QtCore import QSettings, QTimer, Qt
-from python_qt_binding.QtGui import QColor
-from python_qt_binding.QtWidgets import QHBoxLayout, QLabel
+from python_qt_binding.QtCore import QSettings, QTimer
+from python_qt_binding.QtGui import QColor, QFontDatabase
+from python_qt_binding.QtWidgets import QLabel
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rqt_gui.main import Main
 from rqt_plot import plot
@@ -33,20 +34,11 @@ LIMITS = (("Target 90%", 0.9), ("Target 110%", 1.1))
 class SpeedPlotWidget(PlotWidget):
     def __init__(self, node, **kwargs):
         super().__init__(node, **kwargs)
-        QTimer.singleShot(0, lambda: self.window().resize(1200, 700))
         self._sample = None
         self._speed_label = QLabel(self)
-        font = self._speed_label.font()
-        base_size = font.pointSize()
-        font.setPointSize(base_size * 2 if base_size > 0 else 20)
-        self._speed_label.setFont(font)
-        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._speed_label.setToolTip("/tron/odom · twist.twist.linear.x")
-        speed_row = QHBoxLayout()
-        speed_row.setContentsMargins(8, 4, 8, 4)
-        speed_row.addStretch()
-        speed_row.addWidget(self._speed_label)
-        self.layout().insertLayout(1, speed_row)
+        self._speed_label.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self._speed_label.setToolTip("/tron/odom · UTC header stamp · twist.twist.linear.x")
+        self.layout().insertWidget(1, self._speed_label)
         self._refresh_speed()
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -56,19 +48,22 @@ class SpeedPlotWidget(PlotWidget):
         self._speed_timer.start(100)
 
     def _receive_speed(self, msg):
-        self._sample = (time.monotonic(), msg.twist.twist.linear.x)
+        self._sample = (time.monotonic(), msg.header.stamp, msg.twist.twist.linear.x)
 
     def _refresh_speed(self):
         sample = self._sample
         if sample is None:
-            value = "속도: 데이터 없음"
+            value = "NO DATA (/tron/odom)"
         elif time.monotonic() - sample[0] > 0.5:
-            value = "속도: 수신 중단"
+            value = "STALE (/tron/odom)"
         else:
-            _, speed = sample
-            value = (f"속도: {speed * 3.6:+.2f} km/h / {speed:+.3f} m/s"
-                     if math.isfinite(speed) else "속도: 잘못된 값")
-        self._speed_label.setText(value)
+            _, stamp, speed = sample
+            when = datetime.fromtimestamp(stamp.sec, timezone.utc).replace(
+                microsecond=stamp.nanosec // 1000)
+            text = (f"{speed:+.3f} m/s  {speed * 3.6:+.3f} km/h"
+                    if math.isfinite(speed) else "INVALID (/tron/odom)")
+            value = f"{when.isoformat(timespec='milliseconds')}  {text}"
+        self._speed_label.setText(f"tronspeed  {value}")
 
 
 class SpeedDataPlot(DataPlot):
