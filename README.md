@@ -74,6 +74,8 @@ E-stop 중 위치 보정(anchor) on/off 는 위 **비상정지 반응 모드**�
 
 그래프 위 `tronspeed` 줄에는 `/tron/odom` 메시지의 UTC 시각과 전진 속도가 m/s, km/h로 표시된다. 후진은 음수다. 첫 메시지 전에는 `NO DATA`, 수신이 0.5초 넘게 끊기면 `STALE`로 표시된다.
 
+`./lkt-rqt -p outdoor rqt-cmd_vel-plot` 우측 상단의 **녹화 시작/중지**는 `/home/bds0619/leekt/personal_repo/daegu-log/YYYYMMDD-HHMMSS/` 폴더를 만들고, 그 안에 `YYYYMMDD-HHMMSS-2초평균.csv`, `YYYYMMDD-HHMMSS-평균.csv`, `YYYYMMDD-HHMMSS-1초평균.csv`를 저장한다. `평균.csv`는 요청한 이름을 쓰되 내용은 최신 속도값이다. 시작부터 중지까지 15 Hz로 같은 시각의 최신 속도, 최근 1초 평균, 최근 2초 평균을 각각 기록한다. `timestamp_kst`는 `+09:00`이 포함된 시각이며 속도는 `speed_mps`, `speed_kmh` 열에 저장된다. `START`/`STOP` 행도 기록하고, 토픽이 끊기면 `status=STALE`과 빈 속도 칸을 남긴다.
+
 단위는 m/s다. 연파란색 `Target 90%`와 `Target 110%` 선은 목표 토픽 값이 바뀔 때 함께 움직인다. 목표가 3 km/h이면 두 선은 0.750 m/s와 0.917 m/s다.
 가로축은 실행할 때마다 최근 2.4초를 표시하도록 설정된다. 3 km/h로 2 m를 이동하는 시간이다.
 

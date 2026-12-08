@@ -102,6 +102,18 @@ if ! docker ps -a --format '{{.Names}}' | grep -qx lkt-rqt; then
   say "컨테이너 없음 — 빌드/생성(docker compose up -d)…"
   ( cd "$REPO" && docker compose up -d ) || { err "compose 실패"; exit 1; }
 fi
+if [ "$SET/$PRESET" = outdoor/rqt-cmd_vel-plot ]; then
+  LKT_HOST_DAEGU_LOG_HOME="${LKT_HOST_DAEGU_LOG_HOME:-$REPO/../daegu-log}"
+  mkdir -p -- "$LKT_HOST_DAEGU_LOG_HOME" || exit 1
+  LKT_HOST_DAEGU_LOG_HOME="$(realpath -- "$LKT_HOST_DAEGU_LOG_HOME")" || exit 1
+  say "속도 로그 저장: $LKT_HOST_DAEGU_LOG_HOME"
+  cd "$REPO" || exit 1
+  exec docker compose run --rm --no-deps -T \
+    --volume "$LKT_HOST_DAEGU_LOG_HOME:/root/daegu-log" \
+    -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
+    -e LKT_LOG_UID="$(id -u)" -e LKT_LOG_GID="$(id -g)" \
+    lkt-rqt /root/rqt/launch.sh "/root/rqt/$SET/$PRESET"
+fi
 if [ "$SET" = outdoor ]; then
   bound_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/root/lkt-params"}}{{.Source}}{{end}}{{end}}' lkt-rqt) || exit 1
   if [ "$bound_dir" != "$LKT_HOST_PARAMETER_HOME" ]; then
