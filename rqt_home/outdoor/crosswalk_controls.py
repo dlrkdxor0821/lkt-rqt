@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import socket
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,6 +18,23 @@ class LocalAPI(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(2)
         self.sock.connect(os.environ['CROSSWALK_SOCKET'])
+
+
+def check_session():
+    token = sys.stdin.readline(8192).strip()
+    if not token or not token.isascii() or not token.isprintable():
+        raise ValueError('자동 로그인 실패')
+    api = LocalAPI('localhost')
+    try:
+        api.request('GET', '/api/v1/auth/me', headers={'Authorization': 'Bearer ' + token})
+        response = api.getresponse()
+        if response.status == 200:
+            data = json.loads(response.read(65536))
+            if isinstance(data, dict) and 'ROBOT_ADMIN' in (data.get('roles') or []):
+                return token
+        raise ValueError('관리자 인증 실패')
+    finally:
+        api.close()
 
 
 def post(payload, token):
@@ -68,6 +86,12 @@ class Controls:
             b.clicked.connect(lambda checked, k=kind: self.toggle(k, checked))
             self.buttons[kind] = b
             row.addWidget(b)
+
+        if os.environ.pop('CROSSWALK_AUTOLOGIN', '') == '1':
+            self.kind = 'LOGIN'
+            self.login.setText('자동 로그인 중')
+            self.login.setEnabled(False)
+            self.pending = self.pool.submit(check_session)
 
     def authenticate(self):
         dialog = QDialog(self.login)

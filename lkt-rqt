@@ -129,10 +129,14 @@ if [ "$SET/$PRESET" = outdoor/crosswalk ]; then
     if declare -F cleanup >/dev/null; then cleanup; fi
   }
   trap close_crosswalk EXIT
-  docker exec -it -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
-    -e CROSSWALK_SOCKET="/root/rqt/${tunnel##*/}/api" \
+  # No credentials in Docker arguments, environment, or the bind mount.
+  timeout 9 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=4 \
+    jetson@100.67.230.85 docker exec -i lk-web-viz-app python - \
+    < "$REPO/rqt_home/outdoor/webviz_session.py" |
+  docker exec -i -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
+    -e CROSSWALK_AUTOLOGIN=1 -e CROSSWALK_SOCKET="/root/rqt/${tunnel##*/}/api" \
     lkt-rqt /root/rqt/launch.sh /root/rqt/outdoor/crosswalk
-  exit $?
+  exit "${PIPESTATUS[1]}"
 fi
 if [ "$SET" = outdoor ]; then
   bound_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/root/lkt-params"}}{{.Source}}{{end}}{{end}}' lkt-rqt) || exit 1
