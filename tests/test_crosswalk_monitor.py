@@ -115,3 +115,16 @@ def test_manual_inputs_are_scoped_to_robot_stage_and_fresh_session():
     d['robot_id'] = 'another'
     assert not select('STOP')
     assert not select()
+
+
+def test_verdict_stream_is_independent_of_session_and_result():
+    m = Monitor()
+    assert m.verdict_stream(0, 1)[0] == '발행자 없음'
+    assert m.verdict_stream(1, 1)[0] == '메시지 대기'
+    m.feed(VERDICT, '{"verdict":"판정 불가"}', 1)
+    progress(m, 'ENTRY', 2)
+    assert m.verdict_stream(1, 2) == ('수신 중', '발행자 1개 · 1.0초 전')
+    assert m.verdict_stream(1, 3)[0] == '수신 지연'
+    assert m.verdict_stream(0, 3)[0] == '발행자 없음'
+    m.feed(VERDICT, 'invalid', 4)
+    assert m.verdict_stream(2, 4)[0] == '형식 오류'

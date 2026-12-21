@@ -152,7 +152,7 @@ class Crosswalk(Plugin):
         outer.addWidget(head)
         tiles = row()
         self.tiles = {}
-        for title in ['AI 횡단 판정', 'BT 동작 지시', '보행 신호', '정지 상태']:
+        for title in ['AI 발행 상태', 'AI 횡단 판정', 'BT 동작 지시', '보행 신호', '정지 상태']:
             tile, box = card()
             box.setSpacing(2)
             main, hint = flex(label('', 20, INK, True)), flex(label('', 12, MUTED))
@@ -245,6 +245,7 @@ class Crosswalk(Plugin):
             sub = self.node.create_subscription(
                 typ, topic, lambda m, t=topic: self.receive(t, m), qos_profile_sensor_data)
             self.subscriptions.append(sub)
+        self.next_graph_check = 0
         self.timer = QTimer(self.widget)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(160)
@@ -274,6 +275,12 @@ class Crosswalk(Plugin):
         stage = m.phase(now)
         progress = m.progress
         active = stage in NAMES and stage != 'DONE'
+        if now >= self.next_graph_check:
+            self.verdict_publishers = self.node.count_publishers(VERDICT)
+            self.next_graph_check = now + 1
+        stream, detail = m.verdict_stream(self.verdict_publishers, now)
+        color = {'수신 중': GREEN, '메시지 대기': AMBER, '수신 지연': AMBER}.get(stream, RED)
+        self.tile('AI 발행 상태', stream, color, detail)
         verdict = m.recent(VERDICT, now, 1.5)
         result = verdict.get('verdict')
         verdict_color = {'충족': GREEN, '불충족': RED, '판정 불가': AMBER}.get(result, MUTED)

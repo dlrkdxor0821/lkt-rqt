@@ -85,8 +85,22 @@ class Monitor:
         self.progress = {}
         self.completed = set()
         self.serial = 0
+        self.verdict_received = None
+        self.verdict_valid = False
+
+    def verdict_stream(self, publishers, now):
+        age = None if self.verdict_received is None else now - self.verdict_received
+        detail = f'발행자 {publishers}개 · ' + ('수신 이력 없음' if age is None else f'{age:.1f}초 전')
+        if age is not None and age <= 1.5:
+            return ('수신 중' if self.verdict_valid else '형식 오류'), detail
+        if not publishers:
+            return '발행자 없음', detail
+        return ('메시지 대기' if age is None else '수신 지연'), detail
 
     def feed(self, topic, raw, now):
+        if topic == VERDICT:
+            self.verdict_received = now
+            self.verdict_valid = False
         try:
             data = json.loads(raw)
             if not isinstance(data, dict) or any(
@@ -98,6 +112,8 @@ class Monitor:
             self.samples[topic] = (now, raw, {})
             self.previous.pop(topic, None)
             return
+        if topic == VERDICT:
+            self.verdict_valid = data.get('verdict') in ('충족', '불충족', '판정 불가')
         if topic == PROGRESS and not self._progress(data):
             return
         if topic == '/crosswalk/ai_input' and data.get('session_id') == self.session:
