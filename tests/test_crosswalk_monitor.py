@@ -128,3 +128,48 @@ def test_verdict_stream_is_independent_of_session_and_result():
     assert m.verdict_stream(0, 3)[0] == '발행자 없음'
     m.feed(VERDICT, 'invalid', 4)
     assert m.verdict_stream(2, 4)[0] == '형식 오류'
+
+
+def test_control_view_extracts_wire_fields_and_clears_on_completion():
+    from crosswalk_monitor import CROSSWALK_VIEW, MQTT_STATUS, TOPICS
+    m = Monitor()
+    assert CROSSWALK_VIEW not in TOPICS
+    assert m.sample(CROSSWALK_VIEW) is None
+    d = dict(map_id='m', crosswalk=dict(entry_id='A', phase='COMPLETED', signal='ABSENT'),
+             congestion_stop_id='', operation_state='WORKING', crosswalk_recovery_required=False)
+    raw = json.dumps(dict(d, pose={'posx': 0}, battery=99))
+    m.feed(MQTT_STATUS, raw, 12)
+    stamp, view, parsed = m.sample(CROSSWALK_VIEW)
+    assert stamp == 12 and json.loads(view) == parsed == d
+    assert m.sample(MQTT_STATUS)[1] == raw
+    m.feed(MQTT_STATUS, '{"map_id":"m"}', 13)
+    assert m.sample(CROSSWALK_VIEW)[2] == {'map_id': 'm'}
+
+
+def test_repeat_targets_and_trial_events_have_individual_history_rows():
+    from crosswalk_monitor import TARGET, TRIAL, EVENTS
+    m = Monitor()
+    for i in range(2):
+        m.feed(TARGET, '{"group_id":"1","signal":"PRESENT","nodes":[]}', i)
+    assert len(m.events) == 2 and '1' in m.events[0][2]
+    for kind, name in EVENTS.items():
+        for i in range(2):
+            m.feed(TRIAL, json.dumps(dict(event_type=kind, task_id=str(i))), i)
+            assert name in m.events[0][2] and kind in m.events[0][2]
+        assert [json.loads(m.events[i][3])['task_id'] for i in range(2)] == ['1', '0']
+    assert len(m.events) == 12
+
+
+def test_mqtt_samples_do_not_fall_back_to_ros_or_hide_repeat_events():
+    from crosswalk_monitor import MQTT_STATUS, MQTT_TRIAL, STATUS, TRIAL
+    m = Monitor()
+    event = '{"event_type":"PROTECTIVE_STOP"}'
+    m.feed(STATUS, '{"map_id":"m"}', 1)
+    m.feed(TRIAL, event, 1)
+    assert not m.sample(MQTT_STATUS) and not m.sample(MQTT_TRIAL)
+    m.feed(MQTT_STATUS, '{"map_id":"wire"}', 2)
+    m.feed(MQTT_TRIAL, event, 3)
+    m.feed(MQTT_TRIAL, event, 4)
+    assert m.sample(MQTT_STATUS)[2]['map_id'] == 'wire'
+    assert m.sample(MQTT_TRIAL)[:2] == (4, event)
+    assert [e[1] for e in list(m.events)[:3]] == [MQTT_TRIAL, MQTT_TRIAL, TRIAL]

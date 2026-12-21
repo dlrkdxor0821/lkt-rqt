@@ -10,12 +10,15 @@ from python_qt_binding.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
 
 from crosswalk_controls import Controls
-from crosswalk_monitor import ACTIONS, Monitor, NAMES, SAFETY, STAGES, STATUS, TOPICS, VERDICT
+from crosswalk_monitor import (
+    ACTIONS, CROSSWALK_VIEW, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
+    STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT,
+)
 
 INK = '#192d44'
 MUTED = '#60748b'
@@ -194,7 +197,11 @@ class Crosswalk(Plugin):
         line = row()
         line.addWidget(label('신호 이력  ·  KST', 15, INK, True))
         line.addStretch()
-        line.addWidget(label('선택하면 수신 당시 JSON 표시', 12, MUTED))
+        self.trials = QPushButton('시험 이벤트만')
+        self.trials.setCheckable(True)
+        self.trials.toggled.connect(self.filter_history)
+        self.trials.setToolTip('이력에서 항목을 선택하면 수신 당시 JSON을 표시합니다.')
+        line.addWidget(self.trials)
         box.addLayout(line)
         self.history = QListWidget()
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -205,7 +212,11 @@ class Crosswalk(Plugin):
         body.addWidget(history, 1)
         split.addWidget(left)
 
+        details = QSplitter(Qt.Vertical)
+        details.setChildrenCollapsible(False)
+        details.setHandleWidth(8)
         detail, box = card()
+        box.setSpacing(3)
         detail.setMinimumWidth(395)
         line = row()
         line.addWidget(label('메시지 JSON', 16, INK, True))
@@ -221,6 +232,7 @@ class Crosswalk(Plugin):
         self.topic = QComboBox()
         for key, title in TOPICS.items():
             self.topic.addItem(f'{title}    {key}', key)
+        self.topic.insertItem(1, 'MQTT · 횡단 정보만    robot/status/LKR-T2-001', CROSSWALK_VIEW)
         self.topic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.topic.currentIndexChanged.connect(self.change_topic)
         box.addWidget(self.topic)
@@ -233,17 +245,44 @@ class Crosswalk(Plugin):
         box.addWidget(self.json, 1)
         self.meta = flex(label('', 12, MUTED))
         box.addWidget(self.meta)
-        split.addWidget(detail)
+        details.addWidget(detail)
+        trial, box = card()
+        box.setSpacing(3)
+        line = row()
+        line.addWidget(label('MQTT 시험 이벤트', 15, INK, True))
+        line.addStretch()
+        copy_trial = QPushButton('복사')
+        copy_trial.clicked.connect(lambda: QApplication.clipboard().setText(self.trial_json.toPlainText()))
+        line.addWidget(copy_trial)
+        box.addLayout(line)
+        box.addWidget(label('브로커 수신 · robot/trial_event/LKR-T2-001', 12, MUTED))
+        self.trial_json = QPlainTextEdit()
+        self.trial_json.setReadOnly(True)
+        self.trial_json.setFont(self.json.font())
+        self.trial_json.setPlaceholderText('MQTT 시험 이벤트 수신 대기')
+        self.last_trial = None
+        box.addWidget(self.trial_json, 1)
+        self.trial_meta = flex(label('', 12, MUTED))
+        box.addWidget(self.trial_meta)
+        details.addWidget(trial)
+        details.setSizes([230, 200])
+        split.addWidget(details)
         split.setSizes([525, 610])
         outer.addWidget(split, 1)
         self.sensor = flex(label('', 13, MUTED))
         outer.addWidget(self.sensor)
         context.add_widget(self.widget)
         self.subscriptions = []
+        qos = {
+            TARGET: QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            TRIAL: QoSProfile(depth=10),
+            MQTT_STATUS: QoSProfile(depth=10),
+            MQTT_TRIAL: QoSProfile(depth=10),
+        }
         for topic in TOPICS:
             typ = Bool if topic == '/crosswalk/link' else String
             sub = self.node.create_subscription(
-                typ, topic, lambda m, t=topic: self.receive(t, m), qos_profile_sensor_data)
+                typ, topic, lambda m, t=topic: self.receive(t, m), qos.get(topic, qos_profile_sensor_data))
             self.subscriptions.append(sub)
         self.next_graph_check = 0
         self.timer = QTimer(self.widget)
@@ -370,24 +409,48 @@ class Crosswalk(Plugin):
             if '정지 요청' in message or '불충족' in message or 'FAIL' in message:
                 item.setForeground(QColor(RED))
             self.history.insertItem(0, item)
+            item.setHidden(self.trials.isChecked() and topic not in TRIAL_TOPICS)
         if self.last_serial != m.serial and not self.freeze.isChecked():
             self.history.scrollToTop()
         self.last_serial = m.serial
         while self.history.count() > m.events.maxlen:
             self.history.takeItem(self.history.count()-1)
+        trial = m.sample(MQTT_TRIAL)
+        if trial and trial != self.last_trial:
+            self.last_trial = trial
+            self.render_json(self.trial_json, trial[1])
+        show_text(self.trial_meta, self.receipt_label(MQTT_TRIAL, trial, now))
         if not self.freeze.isChecked():
             topic = self.topic.currentData()
-            sample = m.samples.get(topic)
-            if sample:
-                age = now - sample[0]
-                self.display_json(topic, sample[1], f'최근 수신  {age:.1f}초 전')
-            else:
-                self.display_json(topic, '', '수신 대기')
+            sample = m.sample(topic)
+            self.display_json(topic, sample[1] if sample else '', self.receipt_label(topic, sample, now))
+
+    def receipt_label(self, topic, sample, now):
+        if not sample:
+            return '수신 대기'
+        stamp = self.monitor.received_at.get(MQTT_STATUS if topic == CROSSWALK_VIEW else topic)
+        prefix = f'{stamp} KST  ·  ' if stamp else '최근 수신  '
+        return f'{prefix}{now - sample[0]:.1f}초 전'
+
+    def filter_history(self, trials_only):
+        for index in range(self.history.count()):
+            item = self.history.item(index)
+            item.setHidden(trials_only and item.data(Qt.UserRole)[1] not in TRIAL_TOPICS)
+        self.history.scrollToTop()
 
     def display_json(self, topic, raw, stamp):
         route = {'/robot/status_enriched': 'status', '/robot/response': 'response',
                  '/robot/event': 'event'}.get(topic)
-        if route:
+        if topic in (MQTT_STATUS, MQTT_TRIAL):
+            channel = 'status' if topic == MQTT_STATUS else 'trial_event'
+            show_text(self.path, f'브로커 수신 · robot/{channel}/LKR-T2-001')
+        elif topic == CROSSWALK_VIEW:
+            show_text(self.path, '브로커 수신 · robot/status/LKR-T2-001 · 횡단 정보')
+        elif topic == TARGET:
+            show_text(self.path, '마지막 횡단 목표 · 이전 미션의 목표일 수 있습니다')
+        elif topic == TRIAL:
+            show_text(self.path, '시험 이벤트 · ROS 수신 기준')
+        elif route:
             robot = self.monitor.samples.get(STATUS, (0, '', {}))[2].get('robot_id', '{robot_id}')
             show_text(self.path, f'관제 송신 전 ROS 원본  →  robot/{route}/{robot}')
         else:
@@ -396,13 +459,17 @@ class Crosswalk(Plugin):
         if self.displayed == (topic, raw):
             return
         self.displayed = topic, raw
+        self.render_json(self.json, raw)
+
+    @staticmethod
+    def render_json(editor, raw):
         try:
             text = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
         except (ValueError, RecursionError):
             text = raw
-        scroll = self.json.verticalScrollBar()
+        scroll = editor.verticalScrollBar()
         offset = scroll.value()
-        self.json.setPlainText(text)
+        editor.setPlainText(text)
         scroll.setValue(offset)
 
     def copy_json(self):

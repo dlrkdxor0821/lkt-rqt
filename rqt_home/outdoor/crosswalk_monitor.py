@@ -16,8 +16,18 @@ STAGE_KEYS = [key for key, _, _ in STAGES]
 NAMES = {key: label for key, label, _ in STAGES}
 NAMES.update(DONE='횡단 완료', INVALID='계획 오류', FAILED='실패', RECOVERY_HOLD='복구 대기')
 ACTIONS = {'MOVE': '이동', 'TURN': '회전', 'HOLD': '대기', 'FAIL': '실패', 'COMPLETE': '완료'}
+TARGET = '/crosswalk/target'
+TRIAL = '/robot/trial_event'
+CROSSWALK_VIEW = 'crosswalk'
+MQTT_STATUS = '/crosswalk/mqtt/status'
+MQTT_TRIAL = '/crosswalk/mqtt/trial_event'
+TRIAL_TOPICS = (TRIAL, MQTT_TRIAL)
 TOPICS = {
+    MQTT_STATUS: 'MQTT · 로봇 상태',
+    MQTT_TRIAL: 'MQTT 시험 이벤트',
     '/robot/status_enriched': '관제 · 로봇 상태',
+    TARGET: '로봇 내부 · 마지막 횡단 목표',
+    TRIAL: 'ROS 시험 이벤트',
     '/robot/response': '관제 · 작업 응답',
     '/robot/event': '관제 · 이벤트',
     '/crosswalk/progress': 'BT · 진행 상태',
@@ -28,7 +38,6 @@ TOPICS = {
     '/crosswalk/ai_request': 'AI · 요청',
     '/crosswalk/status': '횡단 상태',
     '/crosswalk/status_ack': '로봇 내부 · 완료 확인',
-    '/robot/trial_event': '로봇 내부 · 특이 상황',
     '/navigation/speed_policy_state': '주행 · 안전 정지',
     '/robot/safety/estop': '주행 · 비상정지',
     '/crosswalk/link': 'AI · MQTT 연결',
@@ -61,8 +70,12 @@ def describe(topic, data):
                 if data.get('safety_stop') else '안전 정지 없음')
     if topic == '/crosswalk/ai_input':
         return '  ·  '.join(str(data[k]) for k in ('kind', 'state', 'stop_id') if data.get(k))
-    if topic in ('/robot/event', '/robot/trial_event'):
+    if topic == TARGET:
+        return f"그룹 {data.get('group_id', '—')}  ·  {data.get('signal', '—')}"
+    if topic == '/robot/event' or topic in TRIAL_TOPICS:
         key = str(data.get('event_type') or data.get('type') or '이벤트')
+        if topic in TRIAL_TOPICS and key in EVENTS:
+            return f'{EVENTS[key]}  ·  {key}'
         return EVENTS.get(key, key)
     if topic == '/robot/response':
         return f"{data.get('step_id') or data.get('response_type') or ''}  {data.get('status', '')}"
@@ -76,6 +89,7 @@ def describe(topic, data):
 class Monitor:
     def __init__(self):
         self.samples = {}
+        self.received_at = {}
         self.events = deque(maxlen=150)
         self.previous = {}
         self.session = None
@@ -98,6 +112,8 @@ class Monitor:
         return ('메시지 대기' if age is None else '수신 지연'), detail
 
     def feed(self, topic, raw, now):
+        if topic in (MQTT_STATUS, MQTT_TRIAL):
+            self.received_at[topic] = datetime.now(KST).strftime('%H:%M:%S')
         if topic == VERDICT:
             self.verdict_received = now
             self.verdict_valid = False
@@ -124,7 +140,7 @@ class Monitor:
                 self.stop_id = None
         self.samples[topic] = (now, raw, data)
         message = describe(topic, data)
-        if not message or self.previous.get(topic) == message:
+        if not message or (topic not in (TARGET, *TRIAL_TOPICS) and self.previous.get(topic) == message):
             return
         self.previous[topic] = message
         self.serial += 1
@@ -166,6 +182,17 @@ class Monitor:
                     self.completed.add(key)
         self.progress = data
         return True
+
+    def sample(self, topic):
+        if topic != CROSSWALK_VIEW:
+            return self.samples.get(topic)
+        sample = self.samples.get(MQTT_STATUS)
+        if not sample:
+            return None
+        stamp, _, status = sample
+        fields = ('map_id', 'crosswalk', 'operation_state', 'congestion_stop_id', 'crosswalk_recovery_required')
+        view = {key: status[key] for key in fields if key in status}
+        return stamp, json.dumps(view, ensure_ascii=False), view
 
     def recent(self, topic, now, age=2):
         sample = self.samples.get(topic)
