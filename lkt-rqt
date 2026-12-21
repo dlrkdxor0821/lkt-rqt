@@ -114,6 +114,26 @@ if [ "$SET/$PRESET" = outdoor/rqt-cmd_vel-plot ]; then
     -e LKT_LOG_UID="$(id -u)" -e LKT_LOG_GID="$(id -g)" \
     lkt-rqt /root/rqt/launch.sh "/root/rqt/$SET/$PRESET"
 fi
+# Forward only the Web Viz API to a private socket in the existing bind mount.
+if [ "$SET/$PRESET" = outdoor/crosswalk ]; then
+  docker start lkt-rqt >/dev/null || exit 1
+  tunnel=$(mktemp -d "$REPO/rqt_home/.cw-XXXXXXXX") || exit 1
+  ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=4 \
+    -o ExitOnForwardFailure=yes -L "$tunnel/api:127.0.0.1:8888" jetson@100.67.230.85 &
+  tunnel_pid=$!
+  close_crosswalk(){
+    kill "$tunnel_pid" 2>/dev/null || true
+    wait "$tunnel_pid" 2>/dev/null || true
+    rm -f "$tunnel/api"
+    rmdir "$tunnel"
+    if declare -F cleanup >/dev/null; then cleanup; fi
+  }
+  trap close_crosswalk EXIT
+  docker exec -it -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
+    -e CROSSWALK_SOCKET="/root/rqt/${tunnel##*/}/api" \
+    lkt-rqt /root/rqt/launch.sh /root/rqt/outdoor/crosswalk
+  exit $?
+fi
 if [ "$SET" = outdoor ]; then
   bound_dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/root/lkt-params"}}{{.Source}}{{end}}{{end}}' lkt-rqt) || exit 1
   if [ "$bound_dir" != "$LKT_HOST_PARAMETER_HOME" ]; then

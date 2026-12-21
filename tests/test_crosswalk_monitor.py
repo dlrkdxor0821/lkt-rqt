@@ -90,3 +90,28 @@ def test_verdict_identifies_wrong_candidate_mode_and_phase():
         assert m.verdict_context(1.2)
     m.feed(VERDICT, json.dumps(valid), 1.3)
     assert not m.verdict_context(1.4)
+
+
+def test_manual_inputs_are_scoped_to_robot_stage_and_fresh_session():
+    from crosswalk_monitor import command
+    m = Monitor()
+    d = dict(active=True, session_id='s', robot_id='LKR-T2-001', stage='PERMIT',
+             selected_entry_id='A-2', manual_go_enabled=False)
+    def select(kind='GO', now=1):
+        m.feed(PROGRESS, json.dumps(d), 1)
+        return command(m, kind, now)
+    assert not select()
+    d['manual_go_enabled'] = True
+    assert select() == dict(session_id='s', kind='GO', cycle_id='rqt:A-2')
+    assert not select(now=3)
+    assert not select('STOP')
+    d['stage'] = 'CROSS'
+    assert not select()
+    assert select('STOP')['stop_id'].startswith('rqt:')
+    d['rqt_stop_id'] = 'sensor'
+    assert not select()
+    d['rqt_stop_id'] = 'rqt:abc'
+    assert select() == dict(session_id='s', kind='RESUME', stop_id='rqt:abc')
+    d['robot_id'] = 'another'
+    assert not select('STOP')
+    assert not select()

@@ -1,4 +1,4 @@
-"""Outdoor crosswalk observer. This plugin never publishes robot commands."""
+"""Outdoor crosswalk observer. Manual MQTT inputs require Web Viz authentication."""
 import json
 import os
 import time
@@ -14,6 +14,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
 
+from crosswalk_controls import Controls
 from crosswalk_monitor import ACTIONS, Monitor, NAMES, SAFETY, STAGES, STATUS, TOPICS, VERDICT
 
 INK = '#192d44'
@@ -91,7 +92,7 @@ class Step(QFrame):
         self.number = str(number)
         self.setObjectName('step')
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(11, 6, 11, 6)
+        layout.setContentsMargins(11, 2, 11, 2)
         self.icon = label('', 15, INK, True)
         self.icon.setFixedSize(27, 27)
         self.icon.setAlignment(Qt.AlignCenter)
@@ -135,7 +136,7 @@ class Crosswalk(Plugin):
         self.widget.setObjectName('crosswalk')
         self.widget.setWindowTitle('Outdoor · 횡단보도 BT')
         self.widget.setStyleSheet(STYLE)
-        self.widget.setMinimumSize(950, 670)
+        self.widget.setMinimumSize(950, 712)
         outer = QVBoxLayout(self.widget)
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(10)
@@ -161,6 +162,9 @@ class Crosswalk(Plugin):
             self.tiles[title] = main, hint
             tiles.addWidget(tile, 1)
         outer.addLayout(tiles)
+        controls, line = card(horizontal=True)
+        self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
+        outer.addWidget(controls)
 
         split = QSplitter(Qt.Horizontal)
         split.setHandleWidth(10)
@@ -194,7 +198,7 @@ class Crosswalk(Plugin):
         box.addLayout(line)
         self.history = QListWidget()
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.history.setMinimumHeight(68)
+        self.history.setMinimumHeight(44)
         self.history.setTextElideMode(Qt.ElideRight)
         self.history.itemClicked.connect(self.inspect_event)
         box.addWidget(self.history)
@@ -262,6 +266,7 @@ class Crosswalk(Plugin):
         for _ in range(len(self.pending)):
             m.feed(*self.pending.popleft())
         now = time.monotonic()
+        self.controls.refresh(now)
         robot = m.recent(STATUS, now, 3)
         self.connection.setText('●   상태 수신 중' if robot else '○   상태 수신 대기')
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
@@ -299,6 +304,8 @@ class Crosswalk(Plugin):
             self.tile('정지 상태', '비상정지', RED, '/robot/safety/estop')
         elif safety.get('safety_stop'):
             self.tile('정지 상태', '안전 정지', RED, safety.get('safety_stop_reason') or '—')
+        elif active and progress.get('rqt_stop_id'):
+            self.tile('정지 상태', '수동 정지', RED, 'rqt · STOP 수신')
         elif stop or verdict.get('stop_requested'):
             self.tile('정지 상태', '정지 요청', RED, stop or 'AI STOP')
         elif robot.get('human_blocked'):
@@ -416,5 +423,6 @@ class Crosswalk(Plugin):
 
     def shutdown_plugin(self):
         self.timer.stop()
+        self.controls.close()
         for sub in self.subscriptions:
             self.node.destroy_subscription(sub)

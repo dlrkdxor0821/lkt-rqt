@@ -8,9 +8,9 @@ KST = timezone(timedelta(hours=9))
 STAGES = (
     ('ENTRY', '대기점 이동', 'MoveToWaitPoint'),
     ('TURN', '방향 정렬', 'FaceCrosswalk'),
-    ('PERMIT', '횡단 신호 대기', 'WaitForSignal'),
+    ('PERMIT', 'AI 신호 대기', 'WaitForSignal'),
     ('CROSS', '반대편 이동', 'MoveToExit'),
-    ('EXIT_DONE', '완료 확인', 'ConfirmExit'),
+    ('EXIT_DONE', '횡단 완료', 'ConfirmExit'),
 )
 STAGE_KEYS = [key for key, _, _ in STAGES]
 NAMES = {key: label for key, label, _ in STAGES}
@@ -187,3 +187,24 @@ class Monitor:
         if not self.recent(PROGRESS, now, 1.5):
             return 'STALE'
         return d.get('stage', 'IDLE')
+
+
+def command(monitor, button, now):
+    """Construct a Web Viz input only for the currently displayed crossing."""
+    from uuid import uuid4
+    p = monitor.recent(PROGRESS, now, 1.5)
+    if (p.get('robot_id') != 'LKR-T2-001' or p.get('active') is not True
+            or p.get('session_id') != monitor.session):
+        return None
+    session = monitor.session
+    if p.get('stage') in ('CROSS', 'EXIT_DONE'):
+        stop = p.get('rqt_stop_id')
+        if button == 'STOP' and not stop and p['stage'] == 'CROSS':
+            return dict(session_id=session, kind='STOP', stop_id='rqt:' + uuid4().hex)
+        if button == 'GO' and isinstance(stop, str) and stop.startswith('rqt:'):
+            return dict(session_id=session, kind='RESUME', stop_id=stop)
+    entry = p.get('selected_entry_id')
+    if (button == 'GO' and p.get('stage') == 'PERMIT' and p.get('manual_go_enabled') is True
+            and isinstance(entry, str) and 0 < len(entry) <= 124):
+        return dict(session_id=session, kind='GO', cycle_id='rqt:' + entry)
+    return None

@@ -4,7 +4,7 @@
     <qtgui><label>outdoor · fullstack</label></qtgui>
   </class>
   <class name="Crosswalk" type="lkt_crosswalk.Crosswalk" base_class_type="rqt_gui_py::Plugin">
-    <description>Read-only Outdoor crosswalk mission, AI signals and control JSON.</description>
+    <description>Outdoor crossing stages, MQTT test controls and status JSON.</description>
     <qtgui><label>outdoor · crosswalk</label></qtgui>
   </class>
 </library>
