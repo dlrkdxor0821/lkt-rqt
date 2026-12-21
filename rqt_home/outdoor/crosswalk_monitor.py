@@ -79,6 +79,9 @@ class Monitor:
         self.events = deque(maxlen=150)
         self.previous = {}
         self.session = None
+        self.retired = deque(maxlen=32)
+        self.stop_id = None
+        self.wait_id = None
         self.progress = {}
         self.completed = set()
         self.serial = 0
@@ -97,6 +100,12 @@ class Monitor:
             return
         if topic == PROGRESS and not self._progress(data):
             return
+        if topic == '/crosswalk/ai_input' and data.get('session_id') == self.session:
+            stop_id = data.get('stop_id')
+            if data.get('kind') == 'STOP' and stop_id:
+                self.stop_id = stop_id
+            elif data.get('kind') == 'RESUME' and stop_id == self.stop_id:
+                self.stop_id = None
         self.samples[topic] = (now, raw, data)
         message = describe(topic, data)
         if not message or self.previous.get(topic) == message:
@@ -110,9 +119,13 @@ class Monitor:
         if not isinstance(session, str) or not session:
             return False
         if session != self.session:
-            if data.get('active') is not True:
+            if data.get('active') is not True or session in self.retired:
                 return False
+            if self.session:
+                self.retired.append(self.session)
             self.session = session
+            self.wait_id = self.stop_id = None
+            self.samples.pop(VERDICT, None)
             self.completed.clear()
             self.progress = {}
             self.previous.pop(PROGRESS, None)
@@ -121,6 +134,10 @@ class Monitor:
         if isinstance(stamp, int) and isinstance(old, int) and stamp < old:
             return False
         stage = data.get('stage')
+        if stage in ('ENTRY', 'TURN') and data.get('target_id'):
+            self.wait_id = data['target_id']
+        if not data.get('active') or stage == 'DONE':
+            self.stop_id = None
         visited = data.get('visited_stages')
         visited = visited if isinstance(visited, list) else []
         if stage == 'DONE' and data.get('directive') == 'COMPLETE':
@@ -139,6 +156,25 @@ class Monitor:
         if sample and now - sample[0] <= age:
             return sample[2]
         return {}
+
+    def verdict_context(self, now):
+        report = self.recent(VERDICT, now, 1.5)
+        if not report:
+            return ''
+        if self.phase(now) not in ('PERMIT', 'CROSS'):
+            return '현재 횡단 대기·이동 구간 밖'
+        status = self.recent('/crosswalk/status', now)
+        wait = self.wait_id
+        if status.get('session_id') == self.session:
+            wait = status.get('entry_id') or wait
+        if not wait or report.get('crosswalk_entry_id') != wait:
+            return '대기점 불일치 또는 미확인'
+        expected = 'signalized' if self.progress.get('signal') == 'PRESENT' else 'unsignalized'
+        if report.get('mode') != expected:
+            return '신호등 유형 불일치'
+        if report.get('crosswalk_phase') != (self.progress.get('phase') or 'WAITING'):
+            return '횡단 단계 불일치'
+        return ''
 
     def phase(self, now):
         d = self.progress

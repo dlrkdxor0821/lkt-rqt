@@ -272,8 +272,9 @@ class Crosswalk(Plugin):
         verdict = m.recent(VERDICT, now, 1.5)
         result = verdict.get('verdict')
         verdict_color = {'충족': GREEN, '불충족': RED, '판정 불가': AMBER}.get(result, MUTED)
-        self.tile('AI 횡단 판정', result or '수신 대기', verdict_color,
-                  verdict.get('reason') or '/crosswalk_ai/verdict')
+        mismatch = m.verdict_context(now)
+        self.tile('AI 횡단 판정', result or '수신 대기', MUTED if mismatch else verdict_color,
+                  mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')
         cmd = progress.get('directive') if active else None
         target = progress.get('target_id')
         self.tile('BT 동작 지시', ACTIONS.get(cmd, '완료' if stage == 'DONE' else '대기'),
@@ -293,14 +294,13 @@ class Crosswalk(Plugin):
                 hint = '새 보행신호 미확인'
             self.tile('보행 신호', text, color, hint)
         safety = m.recent(SAFETY, now)
-        ai = m.recent('/crosswalk/ai_input', now, 3)
-        stop = robot.get('congestion_stop_id')
+        stop = robot.get('congestion_stop_id') or m.stop_id
         if m.recent('/robot/safety/estop', now).get('active'):
             self.tile('정지 상태', '비상정지', RED, '/robot/safety/estop')
         elif safety.get('safety_stop'):
             self.tile('정지 상태', '안전 정지', RED, safety.get('safety_stop_reason') or '—')
-        elif stop or verdict.get('stop_requested') or ai.get('kind') == 'STOP':
-            self.tile('정지 상태', '정지 요청', RED, stop or ai.get('stop_id') or 'AI STOP')
+        elif stop or verdict.get('stop_requested'):
+            self.tile('정지 상태', '정지 요청', RED, stop or 'AI STOP')
         elif robot.get('human_blocked'):
             self.tile('정지 상태', '보행자 감지', RED, 'human_blocked')
         else:

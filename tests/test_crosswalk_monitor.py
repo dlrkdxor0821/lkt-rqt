@@ -59,3 +59,34 @@ def test_aborted_session_does_not_mark_every_step_green():
     assert not m.completed
     progress(m, 'FAILED', 12, 'FAIL', active=False)
     assert m.phase(12) == 'INACTIVE'
+
+
+def test_old_session_and_unrelated_traffic_cannot_clear_stop():
+    m = Monitor()
+    progress(m, 'ENTRY', 1, session='old')
+    progress(m, 'CROSS', 2, session='new')
+    def signal(kind, stop_id):
+        m.feed('/crosswalk/ai_input', json.dumps(dict(
+            session_id='new', kind=kind, stop_id=stop_id)), 3)
+    signal('STOP', 'pedestrian')
+    signal('TRAFFIC', None)
+    progress(m, 'ENTRY', 4, session='old')
+    signal('RESUME', 'wrong')
+    assert m.session == 'new' and m.stop_id == 'pedestrian'
+    signal('RESUME', 'pedestrian')
+    assert m.stop_id is None
+
+
+def test_verdict_identifies_wrong_candidate_mode_and_phase():
+    m = Monitor()
+    m.feed(PROGRESS, json.dumps(dict(session_id='s', stage='PERMIT', active=True,
+                                    phase='WAITING', signal='PRESENT')), 1)
+    m.feed('/crosswalk/status', '{"session_id":"s","entry_id":"A-2"}', 1)
+    valid = dict(verdict='충족', crosswalk_entry_id='A-2', mode='signalized',
+                 crosswalk_phase='WAITING')
+    for override in [dict(crosswalk_entry_id='A-1'), dict(mode='unsignalized'),
+                     dict(crosswalk_phase='CROSSING')]:
+        m.feed(VERDICT, json.dumps({**valid, **override}), 1.1)
+        assert m.verdict_context(1.2)
+    m.feed(VERDICT, json.dumps(valid), 1.3)
+    assert not m.verdict_context(1.4)
