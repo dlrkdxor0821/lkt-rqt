@@ -1,0 +1,420 @@
+"""Outdoor crosswalk observer. This plugin never publishes robot commands."""
+import json
+import os
+import time
+from collections import deque
+
+from python_qt_binding.QtCore import QSize, Qt, QTimer
+from python_qt_binding.QtGui import QColor, QFont
+from python_qt_binding.QtWidgets import (
+    QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+)
+from rclpy.qos import qos_profile_sensor_data
+from rqt_gui_py.plugin import Plugin
+from std_msgs.msg import Bool, String
+
+from crosswalk_monitor import ACTIONS, Monitor, NAMES, SAFETY, STAGES, STATUS, TOPICS, VERDICT
+
+INK = '#192d44'
+MUTED = '#60748b'
+BLUE = '#175ad0'
+GREEN = '#08764e'
+RED = '#b42a39'
+AMBER = '#9c5705'
+COLORS = {
+    'pending': ('#f5f7fa', '#e2e8ef', MUTED),
+    'done': ('#e5f8ee', '#a7e6c8', GREEN),
+    'current': ('#eaf2ff', '#8db7ff', BLUE),
+    'hold': ('#fff4df', '#f0c684', AMBER),
+    'fail': ('#fff0f1', '#f1b9bf', RED),
+}
+STYLE = """
+QWidget#crosswalk { background: #eef2f7; }
+QWidget#crosswalk, QWidget#crosswalk QLabel { font-family: "Noto Sans CJK KR"; }
+QFrame#card { background: #ffffff; border: 1px solid #d9e1eb; border-radius: 10px; }
+QFrame#head { background: #152d49; border-radius: 9px; }
+QPushButton, QComboBox { background: white; color: #263c56; padding: 5px 9px;
+    border: 1px solid #cbd6e3; border-radius: 5px; font-size: 13px; }
+QPushButton:hover, QComboBox:hover { border-color: #4386ec; background: #f4f8ff; }
+QPushButton:checked { background: #fff4df; border-color: #d99743; color: #954600; }
+QPlainTextEdit { background: #12243b; color: #d6e8fc; border: none; border-radius: 6px;
+    selection-background-color: #285d9f; padding: 8px; }
+QListWidget { background: white; border: none; outline: none; }
+QListWidget::item { padding: 4px 5px; border-bottom: 1px solid #edf1f5; }
+QListWidget::item:selected { background: #e4efff; color: #123b77; }
+QSplitter::handle { background: transparent; }
+"""
+
+
+def label(text='', size=13, color=INK, bold=False):
+    item = QLabel(str(text))
+    item.setTextFormat(Qt.PlainText)
+    item.setStyleSheet(f'background: transparent; border: none; color: {color}; '
+                       f'font-size: {size}px; font-weight: {600 if bold else 400};')
+    return item
+
+
+def flex(item):
+    item.setMinimumWidth(0)
+    item.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    return item
+
+
+def row():
+    box = QHBoxLayout()
+    box.setSpacing(9)
+    return box
+
+
+def card(horizontal=False, name='card'):
+    frame = QFrame()
+    frame.setObjectName(name)
+    box = QHBoxLayout(frame) if horizontal else QVBoxLayout(frame)
+    box.setContentsMargins(14, 11, 14, 11)
+    box.setSpacing(7)
+    return frame, box
+
+
+def show_text(item, text, color=None):
+    text = str(text)
+    item.setToolTip(text)
+    item.setText(item.fontMetrics().elidedText(text, Qt.ElideRight, max(30, item.width())))
+    if color and item.property('ink') != color:
+        item.setProperty('ink', color)
+        item.setStyleSheet(item.styleSheet().split('/*ink*/')[0] + f'/*ink*/ color: {color};')
+
+
+class Step(QFrame):
+    def __init__(self, number, title, action):
+        super().__init__()
+        self.number = str(number)
+        self.setObjectName('step')
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(11, 6, 11, 6)
+        self.icon = label('', 15, INK, True)
+        self.icon.setFixedSize(27, 27)
+        self.icon.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.icon)
+        layout.addSpacing(4)
+        layout.addWidget(label(title, 15, INK, True))
+        layout.addWidget(flex(label(action, 12, MUTED)), 1)
+        self.state = label('', 13, INK, True)
+        layout.addWidget(self.state)
+        self.kind = None
+        self.paint_state('pending')
+
+    def paint_state(self, kind):
+        if kind == self.kind:
+            return
+        self.kind = kind
+        bg, edge, ink = COLORS[kind]
+        self.setStyleSheet(f'QFrame#step {{ background: {bg}; border: 1px solid {edge}; border-radius: 7px; }}')
+        self.icon.setText('✓' if kind == 'done' else self.number)
+        self.icon.setStyleSheet(f'background:{ink}; color:white; border-radius:13px; font-weight:bold;')
+        self.state.setText({'done': '완료', 'current': '진행', 'hold': '대기',
+                            'pending': '예정', 'fail': '중단'}[kind])
+        self.state.setStyleSheet(f'color:{ink}; font-size:13px; font-weight:bold;')
+
+
+class Panel(QWidget):
+    def sizeHint(self):
+        return QSize(1210, 810)
+
+
+class Crosswalk(Plugin):
+    def __init__(self, context):
+        super().__init__(context)
+        self.setObjectName('Crosswalk')
+        self.node = context.node
+        self.monitor = Monitor()
+        self.pending = deque(maxlen=1000)
+        self.last_serial = 0
+        self.displayed = None
+        self.widget = Panel()
+        self.widget.setObjectName('crosswalk')
+        self.widget.setWindowTitle('Outdoor · 횡단보도 BT')
+        self.widget.setStyleSheet(STYLE)
+        self.widget.setMinimumSize(950, 670)
+        outer = QVBoxLayout(self.widget)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
+        head, line = card(True, 'head')
+        line.addWidget(label('횡단보도 BT', 20, 'white', True))
+        line.addSpacing(14)
+        self.robot = flex(label('', 13, '#cee0f6'))
+        line.addWidget(self.robot, 1)
+        line.addWidget(label('ROS  ' + os.getenv('ROS_DOMAIN_ID', '0'), 12, '#bad2eb', True))
+        self.connection = label('●   수신 대기', 13, 'white', True)
+        line.addSpacing(10)
+        line.addWidget(self.connection)
+        outer.addWidget(head)
+        tiles = row()
+        self.tiles = {}
+        for title in ['AI 횡단 판정', 'BT 동작 지시', '보행 신호', '정지 상태']:
+            tile, box = card()
+            box.setSpacing(2)
+            main, hint = flex(label('', 20, INK, True)), flex(label('', 12, MUTED))
+            box.addWidget(label(title, 12, MUTED, True))
+            box.addWidget(main)
+            box.addWidget(hint)
+            self.tiles[title] = main, hint
+            tiles.addWidget(tile, 1)
+        outer.addLayout(tiles)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setHandleWidth(10)
+        split.setChildrenCollapsible(False)
+        left = QWidget()
+        left.setMinimumWidth(390)
+        body = QVBoxLayout(left)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
+        tree, box = card()
+        line = row()
+        line.addWidget(label('MOVE_TO   /   CrosswalkStep', 15, INK, True))
+        self.stage = label('', 14, BLUE, True)
+        line.addStretch()
+        line.addWidget(self.stage)
+        box.addLayout(line)
+        self.task = flex(label('', 12, MUTED))
+        box.addWidget(self.task)
+        self.steps = {}
+        for i, (stage, title, action) in enumerate(STAGES, 1):
+            self.steps[stage] = Step(i, title, action)
+            box.addWidget(self.steps[stage])
+        self.reason = flex(label('', 13, INK))
+        box.addWidget(self.reason)
+        body.addWidget(tree)
+        history, box = card()
+        line = row()
+        line.addWidget(label('신호 이력  ·  KST', 15, INK, True))
+        line.addStretch()
+        line.addWidget(label('선택하면 수신 당시 JSON 표시', 12, MUTED))
+        box.addLayout(line)
+        self.history = QListWidget()
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.history.setMinimumHeight(68)
+        self.history.setTextElideMode(Qt.ElideRight)
+        self.history.itemClicked.connect(self.inspect_event)
+        box.addWidget(self.history)
+        body.addWidget(history, 1)
+        split.addWidget(left)
+
+        detail, box = card()
+        detail.setMinimumWidth(395)
+        line = row()
+        line.addWidget(label('메시지 JSON', 16, INK, True))
+        line.addStretch()
+        self.freeze = QPushButton('고정')
+        self.freeze.setCheckable(True)
+        self.freeze.toggled.connect(self.toggle_freeze)
+        copy = QPushButton('복사')
+        copy.clicked.connect(self.copy_json)
+        line.addWidget(self.freeze)
+        line.addWidget(copy)
+        box.addLayout(line)
+        self.topic = QComboBox()
+        for key, title in TOPICS.items():
+            self.topic.addItem(f'{title}    {key}', key)
+        self.topic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.topic.currentIndexChanged.connect(self.change_topic)
+        box.addWidget(self.topic)
+        self.path = flex(label('', 12, MUTED))
+        box.addWidget(self.path)
+        self.json = QPlainTextEdit()
+        self.json.setReadOnly(True)
+        self.json.setFont(QFont('DejaVu Sans Mono', 10))
+        self.json.setPlaceholderText('선택한 토픽의 메시지를 기다리고 있습니다.')
+        box.addWidget(self.json, 1)
+        self.meta = flex(label('', 12, MUTED))
+        box.addWidget(self.meta)
+        split.addWidget(detail)
+        split.setSizes([525, 610])
+        outer.addWidget(split, 1)
+        self.sensor = flex(label('', 13, MUTED))
+        outer.addWidget(self.sensor)
+        context.add_widget(self.widget)
+        self.subscriptions = []
+        for topic in TOPICS:
+            typ = Bool if topic == '/crosswalk/link' else String
+            sub = self.node.create_subscription(
+                typ, topic, lambda m, t=topic: self.receive(t, m), qos_profile_sensor_data)
+            self.subscriptions.append(sub)
+        self.timer = QTimer(self.widget)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(160)
+        self.refresh()
+
+    def receive(self, topic, message):
+        raw = message.data
+        if isinstance(raw, bool):
+            raw = json.dumps({'online': raw})
+        self.pending.append((topic, raw, time.monotonic()))
+
+    def tile(self, title, value, color, subtitle):
+        main, hint = self.tiles[title]
+        show_text(main, value, color)
+        show_text(hint, subtitle)
+
+    def refresh(self):
+        m = self.monitor
+        for _ in range(len(self.pending)):
+            m.feed(*self.pending.popleft())
+        now = time.monotonic()
+        robot = m.recent(STATUS, now, 3)
+        self.connection.setText('●   상태 수신 중' if robot else '○   상태 수신 대기')
+        info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
+        show_text(self.robot, '   /   '.join(str(x) for x in info if x) or 'Outdoor')
+        stage = m.phase(now)
+        progress = m.progress
+        active = stage in NAMES and stage != 'DONE'
+        verdict = m.recent(VERDICT, now, 1.5)
+        result = verdict.get('verdict')
+        verdict_color = {'충족': GREEN, '불충족': RED, '판정 불가': AMBER}.get(result, MUTED)
+        self.tile('AI 횡단 판정', result or '수신 대기', verdict_color,
+                  verdict.get('reason') or '/crosswalk_ai/verdict')
+        cmd = progress.get('directive') if active else None
+        target = progress.get('target_id')
+        self.tile('BT 동작 지시', ACTIONS.get(cmd, '완료' if stage == 'DONE' else '대기'),
+                  {'HOLD': AMBER, 'FAIL': RED, 'COMPLETE': GREEN}.get(cmd, BLUE if active else MUTED),
+                  f'{cmd}   ·   {target or "—"}' if cmd else '/crosswalk/progress')
+        lamp = str(verdict.get('lamp') or '').lower()
+        signal = progress.get('signal') if active else None
+        if signal == 'ABSENT' or verdict.get('mode') == 'unsignalized':
+            self.tile('보행 신호', '무신호', BLUE, '신호등 없는 횡단보도')
+        else:
+            text, color = {'red': ('적색', RED), 'green': ('녹색', GREEN)}.get(lamp, ('미확인', MUTED))
+            cycle = verdict.get('signal_cycle_fresh')
+            hint = 'AI 신호 인식 대기'
+            if cycle is True:
+                hint = '새 보행신호 감지'
+            elif cycle is False:
+                hint = '새 보행신호 미확인'
+            self.tile('보행 신호', text, color, hint)
+        safety = m.recent(SAFETY, now)
+        ai = m.recent('/crosswalk/ai_input', now, 3)
+        stop = robot.get('congestion_stop_id')
+        if m.recent('/robot/safety/estop', now).get('active'):
+            self.tile('정지 상태', '비상정지', RED, '/robot/safety/estop')
+        elif safety.get('safety_stop'):
+            self.tile('정지 상태', '안전 정지', RED, safety.get('safety_stop_reason') or '—')
+        elif stop or verdict.get('stop_requested') or ai.get('kind') == 'STOP':
+            self.tile('정지 상태', '정지 요청', RED, stop or ai.get('stop_id') or 'AI STOP')
+        elif robot.get('human_blocked'):
+            self.tile('정지 상태', '보행자 감지', RED, 'human_blocked')
+        else:
+            self.tile('정지 상태', '안전 정지 없음' if safety.get('safety_stop') is False else '미확인', MUTED,
+                      '주행 안전 정책' if safety else '안전 상태 수신 대기')
+        stage_label = {'IDLE': '미션 대기', 'STALE': '수신 끊김', 'INACTIVE': '세션 종료'}
+        self.stage.setText(NAMES.get(stage, stage_label.get(stage, '상태 미확인')))
+        rank = progress.get('wait_entry_id')
+        show_text(self.task, f"미션  {progress.get('task_id') or '—'}     스텝  {progress.get('step_id') or '—'}"
+                  f"     대기점  {str(rank) + '순위' if rank else '—'}     목표  {target or '—'}")
+        first_pending = next((key for key in self.steps if key not in m.completed), None)
+        for key, view in self.steps.items():
+            kind = 'done' if key in m.completed else 'pending'
+            if stage in ('FAILED', 'RECOVERY_HOLD', 'INVALID') and key == first_pending:
+                kind = 'fail'
+            elif key == stage:
+                kind = 'hold' if cmd == 'HOLD' else 'current'
+            elif key == progress.get('stage') and stage in ('STALE', 'INACTIVE'):
+                kind = 'fail'
+            view.paint_state(kind)
+        reason = progress.get('reason') or '횡단보도 미션을 기다리고 있습니다.'
+        reasons = {
+            'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
+            'Waiting for fresh crossing verdict': '현재 대기점의 새 AI 판정을 기다리고 있습니다.',
+            'Reached wait landmark': '대기점 도착',
+            'Face wait landmark heading': '랜드마크에 저장된 방향으로 회전 중',
+            'Approach selected wait candidate': '선택한 대기점으로 이동 중',
+            'Stopped before next wait candidate': '다음 순위 대기점으로 전환 중',
+            'Traverse approved crossing': '횡단 허가 확인 · 반대편으로 이동 중',
+            'Awaiting completion status acknowledgement': '로봇의 완료 상태 발행 확인 대기',
+            'Exit and published completion confirmed': '반대편 도착 및 완료 상태 발행 확인',
+            'No accessible crosswalk wait candidate': '진입 가능한 대기점 없음',
+            'Insufficient remaining walk time': '보행신호 잔여 시간 부족',
+            'Active protective stop': '보호 정지 중',
+        }
+        if stage in ('STALE', 'INACTIVE'):
+            reason = '마지막 수신 상태 · ' + str(reason)
+        show_text(self.reason, reasons.get(str(reason), reason))
+        flags = [('혼잡', 'crowd_blocked'), ('전방 차량', 'front_vehicle_blocked'),
+                 ('측면 장애물', 'lateral_blocked'), ('유리', 'glass_blocked')]
+        readings = []
+        for name, key in flags:
+            detected = verdict.get(key)
+            value = '감지' if detected is True else '미감지' if detected is False else '—'
+            readings.append(f'{name}  {value}')
+        link = m.recent('/crosswalk/link', now, 3).get('online')
+        readings.append('AI MQTT  ' + {True:'연결', False:'끊김'}.get(link, '—'))
+        show_text(self.sensor, '      │      '.join(readings))
+        for stamp, topic, message, raw in reversed(list(m.events)[:m.serial - self.last_serial]):
+            item = QListWidgetItem(f'{stamp}    {TOPICS[topic].split(" · ")[-1]}    {message}')
+            item.setData(Qt.UserRole, (stamp, topic, raw))
+            item.setToolTip(message)
+            if '정지 요청' in message or '불충족' in message or 'FAIL' in message:
+                item.setForeground(QColor(RED))
+            self.history.insertItem(0, item)
+        if self.last_serial != m.serial and not self.freeze.isChecked():
+            self.history.scrollToTop()
+        self.last_serial = m.serial
+        while self.history.count() > m.events.maxlen:
+            self.history.takeItem(self.history.count()-1)
+        if not self.freeze.isChecked():
+            topic = self.topic.currentData()
+            sample = m.samples.get(topic)
+            if sample:
+                age = now - sample[0]
+                self.display_json(topic, sample[1], f'최근 수신  {age:.1f}초 전')
+            else:
+                self.display_json(topic, '', '수신 대기')
+
+    def display_json(self, topic, raw, stamp):
+        route = {'/robot/status_enriched': 'status', '/robot/response': 'response',
+                 '/robot/event': 'event'}.get(topic)
+        if route:
+            robot = self.monitor.samples.get(STATUS, (0, '', {}))[2].get('robot_id', '{robot_id}')
+            show_text(self.path, f'관제 송신 전 ROS 원본  →  robot/{route}/{robot}')
+        else:
+            show_text(self.path, topic)
+        show_text(self.meta, stamp)
+        if self.displayed == (topic, raw):
+            return
+        self.displayed = topic, raw
+        try:
+            text = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
+        except (ValueError, RecursionError):
+            text = raw
+        scroll = self.json.verticalScrollBar()
+        offset = scroll.value()
+        self.json.setPlainText(text)
+        scroll.setValue(offset)
+
+    def copy_json(self):
+        QApplication.clipboard().setText(self.json.toPlainText())
+
+    def change_topic(self):
+        self.freeze.setChecked(False)
+        self.json.verticalScrollBar().setValue(0)
+        self.refresh()
+
+    def toggle_freeze(self, checked):
+        self.freeze.setText('실시간 복귀' if checked else '고정')
+        if checked:
+            self.meta.setText('표시 고정  ·  고정 시점 기준 ' + self.meta.text())
+        else:
+            self.history.clearSelection()
+
+    def inspect_event(self, item):
+        stamp, topic, raw = item.data(Qt.UserRole)
+        self.topic.blockSignals(True)
+        self.topic.setCurrentIndex(self.topic.findData(topic))
+        self.topic.blockSignals(False)
+        self.freeze.setChecked(True)
+        self.display_json(topic, raw, f'{stamp} 수신  ·  이력 고정')
+
+    def shutdown_plugin(self):
+        self.timer.stop()
+        for sub in self.subscriptions:
+            self.node.destroy_subscription(sub)

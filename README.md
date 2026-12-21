@@ -30,11 +30,16 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 ./lkt-rqt rqt-anchor        # anchor/estop 커스텀 튜너 GUI
 ./lkt-rqt rqt-cmd_vel-plot  # 속도 추종 진단 plot (명령 vs odom)
 ./lkt-rqt -p outdoor        # 후진 / 속도 / anchor / local params 세로 섹션
-./lkt-rqt -p outdoor fullstack  # outdoor의 유일한 프리셋을 이름으로 열기
+./lkt-rqt -p outdoor fullstack  # Outdoor 파라미터 화면
+./lkt-rqt -p outdoor crosswalk  # 횡단보도 BT·AI 판정·관제 JSON 모니터
 ./lkt-rqt --net-only        # 네트워크만 확인
 ```
 
 프리셋은 `rqt_home/<SET>/`의 실행 파일. 처음 실행 시 `docker compose up -d` 로 이미지 빌드 + 컨테이너 생성, 이후 재사용.
+
+**Outdoor 횡단보도 모니터**는 읽기 전용이다. `/crosswalk/progress`를 기준으로 대기점 이동 → 방향 정렬 → 신호 대기 → 반대편 이동 → 완료 확인을 표시한다. 초록은 완료, 파랑은 진행, 주황은 대기, 빨강은 중단이다. `/crosswalk_ai/verdict`의 판정과 BT가 내린 지시를 따로 표시한다. 보행신호 전환과 혼잡 여부는 AI에서 받은 값만 보여준다.
+
+JSON 선택기의 기본값은 관제 전송 전 ROS 상태 `/robot/status_enriched`다. 관제 응답·이벤트, BT 요청·지시, 안전 정책, AI 입력도 선택할 수 있다. MQTT 전송 과정에서 필터링이나 변환이 가능하며 수신 확인은 관제에서 확인한다. 이력 행을 클릭하면 당시 JSON이 고정된다. **실시간 복귀**로 갱신을 재개하고 **복사**로 표시 중인 JSON을 복사한다.
 
 outdoor fullstack의 **불러오기**는 편집값을 로봇의 현재 ROS 값으로 되돌린다. 체크박스나 숫자를 바꾸면 **미저장**으로 표시되고, **저장**을 눌렀을 때만 변경한 항목을 전송하고 다시 읽어 확인한다. 저장 대상은 실행 중인 노드다. 재시작하면 시작 설정이 적용된다. Jetson-004의 순항 목표는 `/navigation_safety_governor.cruise_target_velocity`에서 바꾸며 지도·안전 상한이 계속 적용된다. 스무더 5개 설정과 anchor의 odom 폴백도 실행 중 저장할 수 있다.
 

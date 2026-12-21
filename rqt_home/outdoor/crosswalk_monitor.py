@@ -1,0 +1,153 @@
+"""Read-only projection of the Outdoor crossing topics. All ages use local receipt time."""
+import json
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+
+STAGES = (
+    ('ENTRY', '대기점 이동', 'MoveToWaitPoint'),
+    ('TURN', '방향 정렬', 'FaceCrosswalk'),
+    ('PERMIT', '횡단 신호 대기', 'WaitForSignal'),
+    ('CROSS', '반대편 이동', 'MoveToExit'),
+    ('EXIT_DONE', '완료 확인', 'ConfirmExit'),
+)
+STAGE_KEYS = [key for key, _, _ in STAGES]
+NAMES = {key: label for key, label, _ in STAGES}
+NAMES.update(DONE='횡단 완료', INVALID='계획 오류', FAILED='실패', RECOVERY_HOLD='복구 대기')
+ACTIONS = {'MOVE': '이동', 'TURN': '회전', 'HOLD': '대기', 'FAIL': '실패', 'COMPLETE': '완료'}
+TOPICS = {
+    '/robot/status_enriched': '관제 · 로봇 상태',
+    '/robot/response': '관제 · 작업 응답',
+    '/robot/event': '관제 · 이벤트',
+    '/crosswalk/progress': 'BT · 진행 상태',
+    '/crosswalk/directive': 'BT · 동작 지시',
+    '/crosswalk/request': 'BT · 이동 결과',
+    '/crosswalk_ai/verdict': 'AI · 횡단 판정',
+    '/crosswalk/ai_input': 'AI · 명령 수신',
+    '/crosswalk/ai_request': 'AI · 요청',
+    '/crosswalk/status': '횡단 상태',
+    '/crosswalk/status_ack': '로봇 내부 · 완료 확인',
+    '/robot/trial_event': '로봇 내부 · 특이 상황',
+    '/navigation/speed_policy_state': '주행 · 안전 정지',
+    '/robot/safety/estop': '주행 · 비상정지',
+    '/crosswalk/link': 'AI · MQTT 연결',
+}
+PROGRESS = '/crosswalk/progress'
+VERDICT = '/crosswalk_ai/verdict'
+STATUS = '/robot/status_enriched'
+SAFETY = '/navigation/speed_policy_state'
+EVENTS = {'WAIT_AREAS_FULL': '대기점 모두 사용 불가', 'PASSAGE_BLOCKED': '통행 불가',
+          'TIMEOUT_RISK': '신호 시간 부족', 'PROTECTIVE_STOP': '보호 정지',
+          'CROSSING_BLOCKED': '횡단 중 경로 막힘'}
+
+
+def describe(topic, data):
+    if topic == PROGRESS:
+        if not data.get('active'):
+            return '세션 종료'
+        stage = data.get('stage', '')
+        return f"{NAMES.get(stage, stage)}  ·  {data.get('directive', '')}  {data.get('target_id') or ''}"
+    if topic == VERDICT:
+        return f"{data.get('verdict', '판정 없음')}  ·  {data.get('lamp') or '—'}" + (
+            '  ·  정지 요청' if data.get('stop_requested') else '')
+    if topic == STATUS:
+        cross = data.get('crosswalk') or {}
+        phase = cross.get('phase') if isinstance(cross, dict) else None
+        return '  ·  '.join(str(x) for x in (data.get('operation_state'), data.get('mobility_state'),
+                                              phase, data.get('congestion_stop_id')) if x)
+    if topic == SAFETY:
+        return ('정지  ·  ' + str(data.get('safety_stop_reason') or '안전 정지')
+                if data.get('safety_stop') else '안전 정지 없음')
+    if topic == '/crosswalk/ai_input':
+        return '  ·  '.join(str(data[k]) for k in ('kind', 'state', 'stop_id') if data.get(k))
+    if topic in ('/robot/event', '/robot/trial_event'):
+        key = str(data.get('event_type') or data.get('type') or '이벤트')
+        return EVENTS.get(key, key)
+    if topic == '/robot/response':
+        return f"{data.get('step_id') or data.get('response_type') or ''}  {data.get('status', '')}"
+    if topic == '/robot/safety/estop':
+        return '비상정지' if data.get('active') else '비상정지 없음'
+    if topic == '/crosswalk/status_ack':
+        return '완료 상태 발행 확인'
+    return ''
+
+
+class Monitor:
+    def __init__(self):
+        self.samples = {}
+        self.events = deque(maxlen=150)
+        self.previous = {}
+        self.session = None
+        self.progress = {}
+        self.completed = set()
+        self.serial = 0
+
+    def feed(self, topic, raw, now):
+        try:
+            data = json.loads(raw)
+            if not isinstance(data, dict) or any(
+                key in data and not isinstance(data[key], (str, type(None)))
+                for key in ('stage', 'directive', 'verdict', 'session_id')
+            ):
+                raise ValueError()
+        except (ValueError, RecursionError, TypeError):
+            self.samples[topic] = (now, raw, {})
+            self.previous.pop(topic, None)
+            return
+        if topic == PROGRESS and not self._progress(data):
+            return
+        self.samples[topic] = (now, raw, data)
+        message = describe(topic, data)
+        if not message or self.previous.get(topic) == message:
+            return
+        self.previous[topic] = message
+        self.serial += 1
+        self.events.appendleft((datetime.now(KST).strftime('%H:%M:%S'), topic, message, raw))
+
+    def _progress(self, data):
+        session = data.get('session_id')
+        if not isinstance(session, str) or not session:
+            return False
+        if session != self.session:
+            if data.get('active') is not True:
+                return False
+            self.session = session
+            self.completed.clear()
+            self.progress = {}
+            self.previous.pop(PROGRESS, None)
+        stamp = data.get('stamp_ns')
+        old = self.progress.get('stamp_ns')
+        if isinstance(stamp, int) and isinstance(old, int) and stamp < old:
+            return False
+        stage = data.get('stage')
+        visited = data.get('visited_stages')
+        visited = visited if isinstance(visited, list) else []
+        if stage == 'DONE' and data.get('directive') == 'COMPLETE':
+            self.completed.update(key for key, _, _ in STAGES)
+        elif stage in STAGE_KEYS and data.get('active') is True:
+            index = STAGE_KEYS.index(stage)
+            self.completed.difference_update(STAGE_KEYS[index:])
+            for key in STAGE_KEYS[:index]:
+                if key in visited or self.progress.get('stage') == key:
+                    self.completed.add(key)
+        self.progress = data
+        return True
+
+    def recent(self, topic, now, age=2):
+        sample = self.samples.get(topic)
+        if sample and now - sample[0] <= age:
+            return sample[2]
+        return {}
+
+    def phase(self, now):
+        d = self.progress
+        if not d:
+            return 'IDLE'
+        if d.get('stage') == 'DONE' and d.get('directive') == 'COMPLETE':
+            return 'DONE'
+        if not d.get('active'):
+            return 'INACTIVE'
+        if not self.recent(PROGRESS, now, 1.5):
+            return 'STALE'
+        return d.get('stage', 'IDLE')
