@@ -238,7 +238,7 @@ class Crosswalk(Plugin):
         self.topic = QComboBox()
         for key, title in TOPICS.items():
             self.topic.addItem(f'{title}    {key}', key)
-        self.topic.insertItem(1, 'MQTT · 횡단 정보만    robot/status/LKR-T2-001', CROSSWALK_VIEW)
+        self.topic.insertItem(1, 'MQTT · 횡단 정보만    outdoorcert/robot/status/LKR-T2-001', CROSSWALK_VIEW)
         self.topic.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.topic.currentIndexChanged.connect(self.change_topic)
         box.addWidget(self.topic)
@@ -271,7 +271,7 @@ class Crosswalk(Plugin):
         self.topic.setFixedHeight(31)
         source.setFixedHeight(self.topic.height())
         box.addWidget(flex(source))
-        box.addWidget(label('브로커 수신 · robot/trial_event/LKR-T2-001', 12, MUTED))
+        box.addWidget(label('브로커 수신 · outdoorcert/robot/trial_event/LKR-T2-001', 12, MUTED))
         self.trial_json = QPlainTextEdit()
         self.trial_json.setReadOnly(True)
         self.trial_json.setFont(self.json.font())
@@ -481,9 +481,9 @@ class Crosswalk(Plugin):
                  '/robot/event': 'event'}.get(topic)
         if topic in (MQTT_STATUS, MQTT_TRIAL):
             channel = 'status' if topic == MQTT_STATUS else 'trial_event'
-            show_text(self.path, f'브로커 수신 · robot/{channel}/LKR-T2-001')
+            show_text(self.path, f'브로커 수신 · outdoorcert/robot/{channel}/LKR-T2-001')
         elif topic == CROSSWALK_VIEW:
-            show_text(self.path, '브로커 수신 · robot/status/LKR-T2-001 · 횡단 정보')
+            show_text(self.path, '브로커 수신 · outdoorcert/robot/status/LKR-T2-001 · 횡단 정보')
         elif topic == TARGET:
             show_text(self.path, '마지막 횡단 목표 · 이전 미션의 목표일 수 있습니다')
         elif topic == TRIAL:
