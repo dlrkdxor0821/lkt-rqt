@@ -250,9 +250,14 @@ class Crosswalk(Plugin):
         trial.setMinimumWidth(310)
         box.setSpacing(3)
         line = row()
-        line.addWidget(label('MQTT 시험 이벤트', 15, INK, True))
+        line.addWidget(label('시험 이벤트 로그', 15, INK, True))
         line.addStretch()
+        self.clear_trial = QPushButton('초기화')
+        self.clear_trial.setToolTip('이 창의 MQTT 시험 이벤트 로그만 지웁니다.')
+        self.clear_trial.clicked.connect(self.clear_trial_log)
+        line.addWidget(self.clear_trial)
         copy_trial = QPushButton('복사')
+        copy_trial.setToolTip('시험 이벤트 로그 전체 복사')
         copy_trial.clicked.connect(lambda: QApplication.clipboard().setText(self.trial_json.toPlainText()))
         line.addWidget(copy_trial)
         box.addLayout(line)
@@ -265,7 +270,8 @@ class Crosswalk(Plugin):
         self.trial_json.setReadOnly(True)
         self.trial_json.setFont(self.json.font())
         self.trial_json.setPlaceholderText('MQTT 시험 이벤트 수신 대기')
-        self.last_trial = None
+        self.trial_count = 0
+        self.trial_cleared_at = 0
         box.addWidget(self.trial_json, 1)
         self.trial_meta = flex(label('', 12, MUTED))
         box.addWidget(self.trial_meta)
@@ -309,7 +315,10 @@ class Crosswalk(Plugin):
     def refresh(self):
         m = self.monitor
         for _ in range(len(self.pending)):
-            m.feed(*self.pending.popleft())
+            topic, raw, received = self.pending.popleft()
+            m.feed(topic, raw, received)
+            if topic == MQTT_TRIAL and received > self.trial_cleared_at:
+                self.append_trial(m.received_at[topic], raw)
         now = time.monotonic()
         self.controls.refresh(now)
         robot = m.recent(STATUS, now, 3)
@@ -420,15 +429,30 @@ class Crosswalk(Plugin):
         self.last_serial = m.serial
         while self.history.count() > m.events.maxlen:
             self.history.takeItem(self.history.count()-1)
-        trial = m.sample(MQTT_TRIAL)
-        if trial and trial != self.last_trial:
-            self.last_trial = trial
-            self.render_json(self.trial_json, trial[1])
-        show_text(self.trial_meta, self.receipt_label(MQTT_TRIAL, trial, now))
+        trial = m.sample(MQTT_TRIAL) if self.trial_count else None
+        self.clear_trial.setEnabled(bool(self.trial_count))
+        show_text(self.trial_meta, f'{self.trial_count}건  ·  ' + self.receipt_label(MQTT_TRIAL, trial, now))
         if not self.freeze.isChecked():
             topic = self.topic.currentData()
             sample = m.sample(topic)
             self.display_json(topic, sample[1] if sample else '', self.receipt_label(topic, sample, now))
+
+    def append_trial(self, stamp, raw):
+        self.trial_count += 1
+        scroll = self.trial_json.verticalScrollBar()
+        follow = scroll.value() == scroll.maximum()
+        offset = scroll.value()
+        header = f'#{self.trial_count:03d}  ·  {stamp} KST'
+        separator = '\n' if self.trial_count > 1 else ''
+        self.trial_json.appendPlainText(f'{separator}{header}\n{self.pretty_json(raw)}')
+        scroll.setValue(scroll.maximum() if follow else offset)
+
+    def clear_trial_log(self):
+        self.trial_cleared_at = time.monotonic()
+        self.trial_count = 0
+        self.trial_json.clear()
+        self.clear_trial.setEnabled(False)
+        show_text(self.trial_meta, '0건  ·  수신 대기')
 
     def receipt_label(self, topic, sample, now):
         if not sample:
@@ -467,11 +491,14 @@ class Crosswalk(Plugin):
         self.render_json(self.json, raw)
 
     @staticmethod
-    def render_json(editor, raw):
+    def pretty_json(raw):
         try:
-            text = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
+            return json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
         except (ValueError, RecursionError):
-            text = raw
+            return raw
+
+    def render_json(self, editor, raw):
+        text = self.pretty_json(raw)
         scroll = editor.verticalScrollBar()
         offset = scroll.value()
         editor.setPlainText(text)
