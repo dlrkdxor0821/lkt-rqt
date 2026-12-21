@@ -47,9 +47,9 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 
 상단 **AI 발행 상태**는 `/crosswalk_ai/verdict`의 ROS 발행자 수와 마지막 수신 경과 시간을 표시한다. 발행자가 연결돼도 첫 메시지 전에는 메시지 대기, 정상 판정 수신 후 1.5초까지는 수신 중, 이후에는 수신 지연으로 표시한다. 발행자가 보이지 않고 최근 메시지도 없으면 발행자 없음으로 표시한다. 판정 값이 잘못되면 형식 오류로 표시한다. 발행자 수는 rqt에서 발견한 수이며 AI 프로세스의 실행 여부와 다를 수 있다.
 
-오른쪽 위는 `robot/status/LKR-T2-001`, 아래는 `robot/trial_event/LKR-T2-001`의 마지막 MQTT 메시지다. 가운데 경계를 드래그해 높이를 조절한다. Outdoor의 `lk-tron-outdoor-trial.service`가 브로커에서 다시 받은 두 메시지만 각각 `/crosswalk/mqtt/status`와 `/crosswalk/mqtt/trial_event`로 전달한다. 시간은 rqt 수신 기준이며 관제 앱의 처리 완료는 별도 확인이 필요하다. 패널을 열기 전의 이벤트는 재생하지 않는다.
+JSON 영역 왼쪽은 `robot/status/LKR-T2-001`, 오른쪽은 `robot/trial_event/LKR-T2-001`의 마지막 MQTT 메시지다. 세로 구분선을 드래그해 두 칸의 너비를 조절한다. Outdoor의 `lk-tron-outdoor-trial.service`가 브로커에서 다시 받은 두 메시지만 각각 `/crosswalk/mqtt/status`와 `/crosswalk/mqtt/trial_event`로 전달한다. 시간은 rqt 수신 기준이며 관제 앱의 처리 완료는 별도 확인이 필요하다. 패널을 열기 전의 이벤트는 재생하지 않는다.
 
-위쪽 선택기에서 **MQTT · 횡단 정보만**을 고르면 브로커에서 받은 상태의 횡단 관련 필드만 볼 수 있다. 송신 전 ROS 원본은 `/robot/status_enriched`, 이동 전 마지막 횡단 목표는 `/crosswalk/target`에서 확인한다. **시험 이벤트만**으로 이력을 걸러 ROS 발생과 MQTT 수신을 비교한다. 이력을 클릭하면 위쪽만 고정되고 아래쪽은 계속 갱신된다. **실시간 복귀**로 고정을 해제하고 양쪽의 **복사**로 각각의 JSON을 복사한다.
+왼쪽 JSON 선택기에서 **MQTT · 횡단 정보만**을 고르면 브로커에서 받은 상태의 횡단 관련 필드만 볼 수 있다. 송신 전 ROS 원본은 `/robot/status_enriched`, 이동 전 마지막 횡단 목표는 `/crosswalk/target`에서 확인한다. **시험 이벤트만**으로 이력을 걸러 ROS 발생과 MQTT 수신을 비교한다. 이력을 클릭하면 왼쪽 JSON만 고정되고 오른쪽 이벤트는 계속 갱신된다. **실시간 복귀**로 고정을 해제하고 양쪽의 **복사**로 각각의 JSON을 복사한다.
 
 
 outdoor fullstack의 **불러오기**는 편집값을 로봇의 현재 ROS 값으로 되돌린다. 체크박스나 숫자를 바꾸면 **미저장**으로 표시되고, **저장**을 눌렀을 때만 변경한 항목을 전송하고 다시 읽어 확인한다. 저장 대상은 실행 중인 노드다. 재시작하면 시작 설정이 적용된다. Jetson-004의 순항 목표는 `/navigation_safety_governor.cruise_target_velocity`에서 바꾸며 지도·안전 상한이 계속 적용된다. 스무더 5개 설정과 anchor의 odom 폴백도 실행 중 저장할 수 있다.
