@@ -83,7 +83,7 @@ def card(horizontal=False, name='card'):
 def show_text(item, text, color=None):
     text = str(text)
     item.setToolTip(text)
-    item.setText(item.fontMetrics().elidedText(text, Qt.ElideRight, max(30, item.width())))
+    item.setText(text if item.wordWrap() else item.fontMetrics().elidedText(text, Qt.ElideRight, max(30, item.width())))
     if color and item.property('ink') != color:
         item.setProperty('ink', color)
         item.setStyleSheet(item.styleSheet().split('/*ink*/')[0] + f'/*ink*/ color: {color};')
@@ -168,6 +168,12 @@ class Crosswalk(Plugin):
         controls, line = card(horizontal=True)
         self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
         outer.addWidget(controls)
+        diagnostics = row()
+        self.diagnostics = [flex(label('', 12, MUTED, True)) for _ in range(3)]
+        for item, stretch in zip(self.diagnostics, (2, 7, 7)):
+            item.setWordWrap(True)
+            diagnostics.addWidget(item, stretch)
+        outer.addLayout(diagnostics)
 
         split = QSplitter(Qt.Horizontal)
         split.setHandleWidth(10)
@@ -321,6 +327,9 @@ class Crosswalk(Plugin):
                 self.append_trial(m.received_at[topic], raw)
         now = time.monotonic()
         self.controls.refresh(now)
+        tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
+        for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
+            show_text(item, text, tones[tone])
         robot = m.recent(STATUS, now, 3)
         self.connection.setText('●   상태 수신 중' if robot else '○   상태 수신 대기')
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]

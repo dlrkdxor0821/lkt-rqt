@@ -21,6 +21,7 @@ TRIAL = '/robot/trial_event'
 CROSSWALK_VIEW = 'crosswalk'
 MQTT_STATUS = '/crosswalk/mqtt/status'
 MQTT_TRIAL = '/crosswalk/mqtt/trial_event'
+CONTROL_LINK = '/crosswalk/control_link'
 TRIAL_TOPICS = (TRIAL, MQTT_TRIAL)
 TOPICS = {
     MQTT_STATUS: 'MQTT · 로봇 상태',
@@ -41,6 +42,7 @@ TOPICS = {
     '/navigation/speed_policy_state': '주행 · 안전 정지',
     '/robot/safety/estop': '주행 · 비상정지',
     '/crosswalk/link': 'AI · MQTT 연결',
+    CONTROL_LINK: '관제 MQTT',
 }
 PROGRESS = '/crosswalk/progress'
 VERDICT = '/crosswalk_ai/verdict'
@@ -52,15 +54,21 @@ EVENTS = {'WAIT_AREAS_FULL': '대기점 모두 사용 불가', 'PASSAGE_BLOCKED'
 
 
 def describe(topic, data):
+    if topic == CONTROL_LINK:
+        online = data.get('online')
+        return ('연결' if online else '끊김') if isinstance(online, bool) else '형식 오류'
     if topic == PROGRESS:
         if not data.get('active'):
             return '세션 종료'
         stage = data.get('stage', '')
-        return f"{NAMES.get(stage, stage)}  ·  {data.get('directive', '')}  {data.get('target_id') or ''}"
+        summary = f"{NAMES.get(stage, stage)}  ·  {data.get('directive', '')}  {data.get('target_id') or ''}"
+        reason = str(data.get('block_reason') or '')
+        return ' · '.join(str(v) for v in (summary, EVENTS.get(reason, reason), data.get('stop_id'),
+                                           '통신 보류' if data.get('link_hold') else '') if v)
     if topic == VERDICT:
         return f"{data.get('verdict', '판정 없음')}  ·  {data.get('lamp') or '—'}" + (
             '  ·  정지 요청' if data.get('stop_requested') else '')
-    if topic == STATUS:
+    if topic in (STATUS, MQTT_STATUS):
         cross = data.get('crosswalk') or {}
         phase = cross.get('phase') if isinstance(cross, dict) else None
         return '  ·  '.join(str(x) for x in (data.get('operation_state'), data.get('mobility_state'),
@@ -199,6 +207,54 @@ class Monitor:
         if sample and now - sample[0] <= age:
             return sample[2]
         return {}
+
+    def diagnostics(self, now):
+        def missing(topic, age=3):
+            if topic not in self.samples:
+                return '미수신'
+            if now - self.samples[topic][0] > age:
+                return '지연'
+            if not self.samples[topic][2]:
+                return '형식 오류'
+            return ''
+
+        link = missing(CONTROL_LINK) or describe(CONTROL_LINK, self.samples[CONTROL_LINK][2])
+        network = '관제 MQTT ' + link, {'연결': 'ok', '끊김': 'alert'}.get(link, 'warn')
+        p = self.recent(PROGRESS, now, 1.5)
+        reason = str(p.get('block_reason') or '')
+        seconds = p.get('blocked_sec')
+        stop = p.get('stop_id')
+        if not p or not p.get('active'):
+            blocked = 'BT ' + (missing(PROGRESS, 1.5) or '세션 종료'), 'muted'
+        elif type(seconds) not in (int, float) or not 0 <= seconds < float('inf'):
+            blocked = '혼잡 시간 미확인', 'warn'
+        else:
+            parts = (f'혼잡 {seconds:.1f} / 30초', stop, '통신 보류' if p.get('link_hold') else '',
+                     EVENTS.get(reason, reason))
+            tone = 'alert' if stop or seconds >= 30 else 'warn' if reason or p.get('link_hold') else 'muted'
+            blocked = ' · '.join(str(v) for v in parts if v), tone
+
+        def status(topic):
+            data = self.recent(topic, now, 3)
+            state = data.get('operation_state')
+            if not isinstance(state, str) or not state:
+                return missing(topic) or '상태 미확인', None
+            value = f"{state} {data.get('congestion_stop_id') or ''}".strip()
+            return value, {key: data.get(key) for key in ('crosswalk', 'robot_id', 'map_id', 'task_id')}
+
+        ros, source = status(STATUS)
+        mqtt, echo = status(MQTT_STATUS)
+        text = f'ROS {ros}  /  MQTT {mqtt}'
+        if source is None or echo is None:
+            comparison = text, 'warn'
+        elif ros != mqtt:
+            comparison = '불일치 · ' + text, 'alert'
+        elif source != echo:
+            changed = ', '.join(key for key in source if source[key] != echo[key])
+            comparison = f'ROS·MQTT 불일치 · {changed} · {mqtt}', 'alert'
+        else:
+            comparison = 'ROS·MQTT 일치 · ' + mqtt, 'warn' if mqtt.startswith('PAUSED') else 'ok'
+        return network, blocked, comparison
 
     def verdict_context(self, now):
         report = self.recent(VERDICT, now, 1.5)

@@ -173,3 +173,53 @@ def test_mqtt_samples_do_not_fall_back_to_ros_or_hide_repeat_events():
     assert m.sample(MQTT_STATUS)[2]['map_id'] == 'wire'
     assert m.sample(MQTT_TRIAL)[:2] == (4, event)
     assert [e[1] for e in list(m.events)[:3]] == [MQTT_TRIAL, MQTT_TRIAL, TRIAL]
+
+
+def test_control_connection_is_distinct_and_expires():
+    from crosswalk_monitor import CONTROL_LINK
+    m = Monitor()
+    m.feed('/crosswalk/link', '{"online":true}', 1)
+    assert '미수신' in m.diagnostics(1)[0][0]
+    m.feed(CONTROL_LINK, '{"stamp_ns":50,"online":false}', 1)
+    assert m.diagnostics(1)[0] == ('관제 MQTT 끊김', 'alert')
+    m.feed(CONTROL_LINK, '{"stamp_ns":52,"online":true}', 2)
+    assert m.diagnostics(2)[0] == ('관제 MQTT 연결', 'ok')
+    assert '지연' in m.diagnostics(5.2)[0][0]
+    m.feed(CONTROL_LINK, '{"online":"false"}', 6)
+    assert '오류' in m.diagnostics(6)[0][0]
+
+
+def test_congestion_timer_does_not_spam_history_or_replay_stale_progress():
+    m = Monitor()
+    data = dict(active=True, session_id='s', stage='CROSS', directive='HOLD',
+                block_reason='CROSSING_BLOCKED', stop_id='', link_hold=True)
+    for now in (3, 4):
+        m.feed(PROGRESS, json.dumps(dict(data, blocked_sec=now)), now)
+    assert len(m.events) == 1
+    line, tone = m.diagnostics(4)[1]
+    assert '4.0 / 30초' in line and '통신' in line and tone == 'warn'
+    data.update(blocked_sec=31.5, stop_id='stop-17')
+    m.feed(PROGRESS, json.dumps(data), 5)
+    line, tone = m.diagnostics(5)[1]
+    assert '31.5 / 30초' in line and 'stop-17' in line and tone == 'alert'
+    assert 'stop-17' in m.events[0][2]
+    assert '지연' in m.diagnostics(7)[1][0]
+    progress(m, 'ENTRY', 9, session='s2')
+    assert 'stop-17' not in m.diagnostics(9)[1][0]
+
+
+def test_pause_comparison_is_scoped_to_fresh_ros_and_broker_state():
+    from crosswalk_monitor import STATUS, MQTT_STATUS
+    m = Monitor()
+    paused = dict(operation_state='PAUSED', congestion_stop_id='stop-17',
+                  crosswalk={'entry_id': 'A-2', 'phase': 'CROSSING'})
+    m.feed(STATUS, json.dumps(paused), 1)
+    assert 'MQTT 미수신' in m.diagnostics(1)[2][0]
+    m.feed(MQTT_STATUS, json.dumps(dict(paused, congestion_stop_id='other')), 1)
+    line, tone = m.diagnostics(1)[2]
+    assert '불일치' in line and 'other' in line and 'stop-17' in line and tone == 'alert'
+    m.feed(MQTT_STATUS, json.dumps(paused), 2)
+    assert '일치' in m.diagnostics(2)[2][0] and 'PAUSED' in m.diagnostics(2)[2][0]
+    m.feed(MQTT_STATUS, json.dumps(dict(paused, crosswalk={'phase': 'COMPLETED'})), 3)
+    assert '불일치' in m.diagnostics(3)[2][0]
+    assert 'ROS 지연' in m.diagnostics(4.1)[2][0]
