@@ -450,3 +450,61 @@ def test_accepted_manual_grant_is_only_displayed_during_fresh_move():
                    dict(stage='EXIT_DONE'), dict(active=False)):
         m.feed(PROGRESS, json.dumps(dict(p, **change)), 1)
         assert not manual_applied(m, 1)
+
+
+def test_curb_hold_separates_live_detection_from_pending_clearance():
+    from crosswalk_monitor import curb_status, STATUS
+    m = Monitor()
+    p = dict(stage='CROSS', phase='WAITING', session_id='s', task_id='active', active=True,
+             signal='PRESENT', directive='HOLD', reason='Waiting for curb traffic clearance')
+    m.feed(STATUS, json.dumps(dict(operation_state='WORKING', task_id='active')), 1)
+    m.feed('/crosswalk/status', json.dumps(dict(session_id='s', entry_id='A')), 1)
+    v = dict(mode='signalized', crosswalk_phase='WAITING', crosswalk_entry_id='A',
+             lateral_blocked=True, lidar_available=True, verdict='불충족')
+    def status():
+        m.feed(PROGRESS, json.dumps(p), 1)
+        m.feed(VERDICT, json.dumps(v), 1)
+        return curb_status(m, 1)
+    assert status()[0] == '측면 위험 감지'
+    v.update(lateral_blocked=False, verdict='판정 불가')
+    assert status()[0] == '정지 유지'
+    v.update(lidar_available=False)
+    assert '라이다' in status()[1]
+    v.update(crosswalk_entry_id='other')
+    assert status()[0] == '판정 확인 중'
+    v.update(crosswalk_entry_id='A', lidar_available=True)
+    p.update(curb_regrant=True, reason='Waiting for fresh grant after curb stop', decision_mode='MANUAL')
+    assert status()[0] == '재허가 대기'
+    assert '수동' in status()[1]
+    assert curb_status(m, 3) is None
+    p.update(task_id='other')
+    assert status() is None
+    p.update(task_id='active', directive='MOVE')
+    assert status() is None
+
+
+def test_guard_report_is_scoped_and_never_confuses_missing_with_off():
+    from crosswalk_monitor import guard_report, STATUS
+    m = Monitor()
+    p = dict(session_id='current', task_id='a', stage='CROSS', active=True, robot_id='LKR-T2-001')
+    m.feed(STATUS, json.dumps(dict(operation_state='WORKING', task_id='a')), 1)
+    def report(**updates):
+        m.feed(PROGRESS, json.dumps(dict(p, **updates)), 1)
+        return guard_report(m, 1)
+    assert report() is None
+    assert report(lateral_ignore=True) is True
+    assert report(lateral_ignore=False) is False
+    assert report(lateral_ignore=1) is None
+    assert report(lateral_ignore=True, task_id='b') is None
+    assert report(lateral_ignore=True, robot_id='foreign') is None
+    assert report(lateral_ignore=True) is True
+    assert guard_report(m, 3) is None
+    assert report(lateral_ignore=True, active=False) is None
+
+
+def test_governor_readout_uses_real_flags_not_proximity_or_lidar_hold():
+    from crosswalk_monitor import policy_readout
+    assert policy_readout({}) == '사람 정지 — · 장애물 정책 —'
+    assert policy_readout(dict(policies={'person_proximity': True, 'obstacle': False},
+                               lidar_hold_active=True)) == '사람 정지 ON · 장애물 정책 OFF'
+    assert policy_readout(dict(policies=None)) == policy_readout({})

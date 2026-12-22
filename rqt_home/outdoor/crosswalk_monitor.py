@@ -36,6 +36,7 @@ TOPICS = {
     '/crosswalk/directive': 'BT · 동작 지시',
     '/crosswalk/request': 'BT · 이동 결과',
     '/crosswalk_ai/verdict': 'AI · 횡단 판정',
+    '/crosswalk_ai/lateral_traffic': 'AI · 측면 추적 상세',
     '/crosswalk/ai_input': 'AI · 명령 수신',
     '/crosswalk/ai_request': 'AI · 요청',
     '/crosswalk/status': '횡단 상태',
@@ -43,6 +44,7 @@ TOPICS = {
     '/navigation/speed_policy_state': '주행 · 안전 정지',
     '/robot/safety/estop': '주행 · 비상정지',
     '/crosswalk/link': 'AI MQTT',
+    '/crosswalk/operator_transport': '횡단 MQTT 구독',
     CONTROL_LINK: '관제 MQTT',
 }
 PROGRESS = '/crosswalk/progress'
@@ -58,6 +60,8 @@ def describe(topic, data):
     if topic == '/crosswalk/link':
         online = data.get('online')
         return '하트비트 수신' if online is True else '하트비트 미수신' if online is False else '하트비트 미확인'
+    if topic == '/crosswalk/operator_transport':
+        return '구독 연결' if data.get('online') is True else '구독 미확인'
     if topic == CONTROL_LINK:
         online = data.get('online')
         return ('연결' if online else '끊김') if isinstance(online, bool) else '형식 오류'
@@ -310,6 +314,11 @@ def mode_idle(monitor, now):
 
 
 REASONS = {
+    'Crossing sensor update pending': '센서 갱신 후 같은 출구로 재계획',
+    'Waiting for matching open crosswalk mask': '횡단구역 개방 확인 중',
+    'Waiting for navigation failure evidence': 'Nav2 중단 원인 확인 중',
+    'Unclassified navigation failure': '주행 실패 원인 미확인 · 복구 대기',
+    'Navigation recovery required on roadway': '횡단 단계 중단 · 위치와 경로 확인 필요',
     'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
     'Waiting for curb traffic clearance': '진입 전 측면 위험 · 정차 및 안전 확인 대기',
     'Waiting for fresh grant after curb stop': '위험 해소 · 새 횡단 허가 필요',
@@ -364,6 +373,52 @@ def header_speeds(m, odom, now):
     cruise = m.recent(SAFETY, now, 1.5).get('cruise_target_mps')
     measured = odom[1] if odom and now - odom[0] <= 0.5 else None
     return speed(cruise), speed(measured)
+
+
+def curb_status(m, now):
+    """Explain a curb HOLD without treating a single clear frame as permission."""
+    p = m.recent(PROGRESS, now, 1.5)
+    robot = m.recent(STATUS, now, 3)
+    if (not p.get('active') or p.get('stage') != 'CROSS' or p.get('directive') != 'HOLD'
+            or robot.get('operation_state') in ('IDLE', 'PAUSED') or p.get('stop_id')
+            or p.get('rqt_stop_id') or (robot.get('task_id') and p.get('task_id') != robot['task_id'])
+            or p.get('reason') not in ('Waiting for curb traffic clearance',
+                                       'Waiting for fresh grant after curb stop')):
+        return None
+    v = m.recent(VERDICT, now, 1.5)
+    if v.get('verdict') not in ('충족', '불충족', '판정 불가') or m.verdict_context(now):
+        return '판정 확인 중', '현재 대기점 AI 수신 대기'
+    if v.get('lateral_blocked') is True:
+        return '측면 위험 감지', 'AI 측면 차단 · 정지 유지'
+    if v.get('lidar_available') is not True:
+        return '정지 유지', '라이다 수신 확인 필요'
+    if v.get('lateral_blocked') is not False or v.get('verdict') == '불충족':
+        return '판정 확인 중', 'AI 안전 확인 대기'
+    if p['reason'] == 'Waiting for fresh grant after curb stop' and p.get('curb_regrant'):
+        return '재허가 대기', ('새 수동 허가 필요' if p.get('decision_mode') == 'MANUAL'
+                          else '새 AI 또는 수동 허가 필요')
+    return '정지 유지', '측면 미감지 · 정차 및 안전 확인 중'
+
+
+def guard_report(m, now):
+    """Report only a current robot acknowledgement, including from another panel."""
+    p = m.recent(PROGRESS, now, 1.5)
+    robot = m.recent(STATUS, now, 3)
+    if (p.get('active') is not True or p.get('robot_id') != 'LKR-T2-001'
+            or not m.session or p.get('session_id') != m.session
+            or robot.get('task_id') != p.get('task_id') or not robot.get('task_id')
+            or robot.get('operation_state') == 'IDLE'):
+        return None
+    flag = p.get('lateral_ignore')
+    return flag if type(flag) is bool else None
+
+
+def policy_readout(safety):
+    policies = safety.get('policies')
+    def flag(name):
+        value = policies.get(name) if isinstance(policies, dict) else None
+        return 'ON' if value is True else 'OFF' if value is False else '—'
+    return f"사람 정지 {flag('person_proximity')} · 장애물 정책 {flag('obstacle')}"
 
 
 def header_reason(m, now):
@@ -428,7 +483,7 @@ def side_comparison(verdict, ignore_side):
 
 
 def grant_source(p):
-    return {'manual': '수동 허가', 'real': 'AI 허가'}.get(str(p.get('crossing_verdict_source')), '')
+    return {'manual': '수동 허가', 'real': 'AI 허가', 'lateral_ignore': 'AI 판정 미적용'}.get(str(p.get('crossing_verdict_source')), '')
 
 
 def reported_mode(p):

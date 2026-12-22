@@ -261,6 +261,8 @@ class Controls:
                 self.send_mode(target, request, now)
             elif mode != target:
                 self.status.setText('모드 예약 미적용 · 현재 모드 확인')
+        if live and mode and self.status.text().startswith(('다음 횡단', '로봇 적용 · ')):
+            self.status.setText('로봇 적용 · ' + self.modes[mode].text())
         if self.switch:
             target, session, seq, deadline = self.switch
             if p.get('session_id') != session or now >= deadline:

@@ -21,8 +21,8 @@ from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
-    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, describe,
-    header_reason, header_speeds, side_comparison,
+    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
+    guard_report, header_reason, header_speeds, policy_readout, side_comparison,
 )
 
 CRUISE_PARAMS = ['cruise_target_velocity', 'crosswalk_cruise_target_velocity']
@@ -196,7 +196,9 @@ class Crosswalk(Plugin):
         controls, line = card(horizontal=True)
         self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
         self.side_test = QPushButton('측면 무시 OFF · 모의')
+        self.side_session = None
         self.side_test.setCheckable(True)
+        self.side_test.toggled.connect(self.track_comparison)
         self.side_test.setToolTip('화면 비교에서만 측면 감지를 제외합니다. 실기 보호는 유지되며 명령을 전송하지 않습니다.')
         line.insertWidget(line.indexOf(self.controls.status) + 1, self.side_test)
         outer.addWidget(controls)
@@ -223,6 +225,7 @@ class Crosswalk(Plugin):
         line = row()
         line.addWidget(label('MOVE_TO   /   CrosswalkStep', 15, INK, True))
         self.stage = label('', 14, BLUE, True)
+        self.stage.setMinimumWidth(100)
         line.addStretch()
         line.addWidget(self.stage)
         box.addLayout(line)
@@ -325,7 +328,8 @@ class Crosswalk(Plugin):
         traffic = row()
         self.side_actual = label('측면 교통 · AI 미확인', 13, MUTED, True)
         traffic.addWidget(self.side_actual)
-        traffic.addWidget(label('실기 보호 유지 · 미전송', 12, AMBER, True))
+        self.side_mode = label('실기 상태 미확인', 12, AMBER, True)
+        traffic.addWidget(self.side_mode)
         self.side_result = flex(label('', 12, MUTED))
         traffic.addWidget(self.side_result, 1)
         outer.addLayout(traffic)
@@ -345,7 +349,7 @@ class Crosswalk(Plugin):
             MQTT_TRIAL: QoSProfile(depth=10),
         }
         for topic in TOPICS:
-            typ = Bool if topic == '/crosswalk/link' else String
+            typ = Bool if topic in ('/crosswalk/link', '/crosswalk/operator_transport') else String
             sub = self.node.create_subscription(
                 typ, topic, lambda m, t=topic: self.receive(t, m), qos.get(topic, qos_profile_sensor_data))
             self.subscriptions.append(sub)
@@ -451,6 +455,7 @@ class Crosswalk(Plugin):
             self.tile('보행 신호', text, color, hint)
         safety = m.recent(SAFETY, now)
         stop = robot.get('congestion_stop_id') or m.stop_id
+        curb = curb_status(m, now)
         if m.recent('/robot/safety/estop', now).get('active'):
             self.tile('정지 상태', '비상정지', RED, '/robot/safety/estop')
         elif safety.get('safety_stop'):
@@ -461,6 +466,8 @@ class Crosswalk(Plugin):
             self.tile('정지 상태', '정지 요청', RED, stop or 'AI STOP')
         elif robot.get('human_blocked'):
             self.tile('정지 상태', '보행자 감지', RED, 'human_blocked')
+        elif curb:
+            self.tile('정지 상태', curb[0], RED if curb[0] == '측면 위험 감지' else AMBER, curb[1])
         else:
             self.tile('정지 상태', '안전 정지 없음' if safety.get('safety_stop') is False else '미확인', MUTED,
                       '주행 안전 정책' if safety else '안전 상태 수신 대기')
@@ -491,16 +498,23 @@ class Crosswalk(Plugin):
             color = RED if lateral is True else MUTED
             self.side_actual.setStyleSheet(f'font-size:13px;font-weight:bold;color:{color};')
         self.side_actual.setToolTip(mismatch or '/crosswalk_ai/verdict · lateral_blocked')
+        report = guard_report(m, now)
+        mode = {None: '실기 상태 미확인', True: '실기 AI 판정 미적용', False: '실기 측면 무시 OFF'}
+        show_text(self.side_mode, mode[report], RED if report else AMBER)
+        if self.side_test.isChecked() and (not active or self.side_session != m.session):
+            self.side_test.setChecked(False)
         ignore_side = self.side_test.isChecked()
         self.side_test.setText('측면 무시 ON · 모의' if ignore_side else '측면 무시 OFF · 모의')
         show_text(self.side_result, side_comparison(verdict, ignore_side))
-        readings = []
+        readings = [policy_readout(safety)]
         for name, key in AI_FLAGS:
             detected = verdict.get(key)
             value = '감지' if detected is True else '미감지' if detected is False else '—'
             readings.append(f'{name}  {value}')
         link = m.recent('/crosswalk/link', now, 3)
-        readings.append('AI MQTT · ' + describe('/crosswalk/link', link))
+        transport = m.recent('/crosswalk/operator_transport', now, 2).get('online')
+        readings.append('횡단 MQTT ' + {True: '연결', False: '끊김'}.get(transport, '—'))
+        readings.append('AI 입력 · ' + describe('/crosswalk/link', link))
         show_text(self.sensor, '      │      '.join(readings))
         for stamp, topic, message, raw in reversed(list(m.events)[:m.serial - self.last_serial]):
             item = QListWidgetItem(f'{stamp}    {TOPICS[topic].split(" · ")[-1]}    {message}')
@@ -546,6 +560,9 @@ class Crosswalk(Plugin):
         stamp = self.monitor.received_at.get(MQTT_STATUS if topic == CROSSWALK_VIEW else topic)
         prefix = f'{stamp} KST  ·  ' if stamp else '최근 수신  '
         return f'{prefix}{now - sample[0]:.1f}초 전'
+
+    def track_comparison(self, checked):
+        self.side_session = self.monitor.session if checked else None
 
     def filter_history(self, trials_only):
         for index in range(self.history.count()):
