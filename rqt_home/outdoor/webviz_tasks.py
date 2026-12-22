@@ -4,7 +4,7 @@ import re
 from http.client import HTTPException
 
 ROBOT = 'LKR-T2-001'
-TOPIC = 'outdoorcert/robot/task/' + ROBOT
+TOPIC = 'robot/task/' + ROBOT
 
 
 class Tasks:
@@ -43,7 +43,7 @@ class Tasks:
         if (preview.get('task_id') != tid or payload.get('task_id') != tid
                 or preview.get('robot_type') != 'tron2' or preview.get('robot_id') != ROBOT
                 or payload.get('robot_id') != ROBOT or preview.get('topic') != TOPIC):
-            raise ValueError('미션 ID 또는 Outdoor 전송 대상 불일치')
+            raise ValueError('미션 ID 또는 FULL 전송 대상 불일치')
         if not payload.get('steps'):
             raise ValueError('실행할 스텝이 없습니다')
         payload.pop('issued_at', None)

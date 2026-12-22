@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rqt_home' / 'outdoor'))
-from webviz_tasks import ROBOT, TOPIC, Tasks  # noqa: E402
+from webviz_tasks import ROBOT, Tasks  # noqa: E402
 
 TASK = dict(id='92b30229', name='실내-횡단보도-테스트', robot_type='tron2')
 
@@ -15,7 +15,7 @@ def preview(stamp='now', **changes):
     payload = dict(robot_id=ROBOT, task_id=TASK['id'], issued_at=stamp,
                    steps=[dict(seq=1, step_type='MOVE_TO')])
     return dict(dict(robot_id=ROBOT, task_id=TASK['id'], robot_type='tron2',
-                     payload=payload, topic=TOPIC), **changes)
+                     payload=payload, topic='robot/task/LKR-T2-001'), **changes)
 
 
 def response(data, status=200):
@@ -49,7 +49,8 @@ def test_preview_then_confirm_once():
         ('POST', '/api/v1/tasks/92b30229/start')]
 
 
-@pytest.mark.parametrize('change', [dict(topic='wrong'), dict(robot_id='other'),
+@pytest.mark.parametrize('change', [dict(topic='outdoorcert/robot/task/LKR-T2-001'),
+                                    dict(topic='wrong'), dict(robot_id='other'),
                                     dict(task_id='other'), dict(robot_type='other')])
 def test_wrong_target(change):
     tasks, request = session(response(preview(**change)))

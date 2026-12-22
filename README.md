@@ -41,15 +41,15 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 
 호스트에서 `./lkt-rqt -p outdoor crosswalk`를 실행한다. Jetson-004 SSH로 접속해 로봇 안에서 Web Viz 관리자 로그인을 자동으로 수행한다. 비밀번호는 로봇에 유지하고 발급된 토큰만 표준 입력으로 받아 관리자 역할을 확인한다. 자동 로그인 실패 시 다시 로그인 버튼을 사용한다. 토큰 만료 시 창을 다시 열면 자동 로그인한다. 조회에는 로그인이 필요 없다. 전송은 SSH 터널을 통해 Web Viz의 `/api/v1/lkt/crosswalk/input`을 사용한다. 브로커 확인은 MQTT 발행 결과이며 BT 반응은 단계와 동작 지시에서 확인한다.
 
-**Web Viz 미션**에서 Jetson-004에 저장된 TRON2 작업을 선택한다. 새로고침으로 목록을 갱신한다. **미션 실행…**은 전송 미리보기만 열고 **실기 실행**을 눌러야 Web Viz가 실제 미션을 발행한다. 대상은 `outdoorcert/robot/task/LKR-T2-001`이다. 발행 후 표시되는 실행 ID로 Web Viz 이력과 로봇 상태를 대조한다. 응답이 불확실할 때는 재전송 전에 이력을 확인한다. **횡단 정지**는 횡단 중에만 동작한다.
+**Web Viz 미션**에서 Jetson-004에 저장된 TRON2 작업을 선택한다. 새로고침으로 목록을 갱신한다. **미션 실행…**은 전송 미리보기만 열고 **실기 실행**을 눌러야 Web Viz가 실제 미션을 발행한다. 대상은 FULL 관제 `robot/task/LKR-T2-001`이다. 발행 후 표시되는 실행 ID로 Web Viz 이력과 로봇 상태를 대조한다. 응답이 불확실할 때는 재전송 전에 이력을 확인한다. **횡단 정지**는 횡단 중에만 동작한다.
 
 - **횡단 허가**는 통제된 시험에서 `bt.launch.py`의 `crosswalk_mock_test:=true`로 시작한 경우에만 AI 신호 대기 단계에서 켤 수 있다. 기본 설정은 꺼짐이다. 같은 대기점의 GO를 약 0.32초 간격으로 보낸다. 이미 해당 세션의 실제 AI 판정을 수신했다면 수동 GO는 출발을 허가하지 않는다. OFF는 반복 발행을 중단한다. 이미 시작한 횡단을 멈추려면 횡단 정지를 사용한다.
 - **횡단 정지**는 반대편 이동 중 같은 ID의 STOP을 반복한다. 허가보다 정지가 우선이다. OFF는 해당 수동 정지만 RESUME으로 해제하며 로봇이 다시 움직일 수 있다. 라이다·AI·비상정지는 독립적으로 유지한다. 앱 종료나 통신 단절 시 자동으로 해제하지 않는다. 재접속하면 현재 수동 정지를 확인해 해제할 수 있다.
-- MQTT 입력은 `test/crosswalk/jetson-004/input`이다. 세션 변경, 진행 정보 만료, 전송 실패 시 반복 발행을 중단한다. 관제 상태 `outdoorcert/robot/status/LKR-T2-001`의 `crosswalk`에 출발측 진입 랜드마크 `entry_id`(전용 진입점이 없으면 현재 대기점 ID), 신호등 `signal`(PRESENT/ABSENT), 단계 `phase`가 담긴다. 그룹이 있으면 `group_id`와 후보 목록 `nodes`도 담긴다.
+- MQTT 입력은 `test/crosswalk/jetson-004/input`이다. 세션 변경, 진행 정보 만료, 전송 실패 시 반복 발행을 중단한다. 관제 상태 `robot/status/LKR-T2-001`의 `crosswalk`에 출발측 진입 랜드마크 `entry_id`(전용 진입점이 없으면 현재 대기점 ID), 신호등 `signal`(PRESENT/ABSENT), 단계 `phase`가 담긴다. 그룹이 있으면 `group_id`와 후보 목록 `nodes`도 담긴다.
 
 상단 **AI 발행 상태**는 `/crosswalk_ai/verdict`의 ROS 발행자 수와 마지막 수신 경과 시간을 표시한다. 발행자가 연결돼도 첫 메시지 전에는 메시지 대기, 정상 판정 수신 후 1.5초까지는 수신 중, 이후에는 수신 지연으로 표시한다. 발행자가 보이지 않고 최근 메시지도 없으면 발행자 없음으로 표시한다. 판정 값이 잘못되면 형식 오류로 표시한다. 발행자 수는 rqt에서 발견한 수이며 AI 프로세스의 실행 여부와 다를 수 있다.
 
-JSON 영역 왼쪽은 `outdoorcert/robot/status/LKR-T2-001`, 오른쪽은 `outdoorcert/robot/trial_event/LKR-T2-001`의 누적 로그다. 왼쪽 상태는 최신 한 건만 표시한다. 세로 구분선을 드래그해 두 칸의 너비를 조절한다. Outdoor의 `lk-tron-outdoor-trial.service`가 브로커에서 다시 받은 두 메시지만 각각 `/crosswalk/mqtt/status`와 `/crosswalk/mqtt/trial_event`로 전달한다. 시간은 rqt 수신 기준이며 관제 앱의 처리 완료는 별도 확인이 필요하다. 패널을 열기 전의 이벤트는 재생하지 않는다.
+JSON 영역 왼쪽은 `robot/status/LKR-T2-001`, 오른쪽은 `robot/trial_event/LKR-T2-001`의 누적 로그다. 왼쪽 상태는 최신 한 건만 표시한다. 세로 구분선을 드래그해 두 칸의 너비를 조절한다. Outdoor의 `lk-tron-outdoor-trial.service`가 브로커에서 다시 받은 두 메시지만 각각 `/crosswalk/mqtt/status`와 `/crosswalk/mqtt/trial_event`로 전달한다. 시간은 rqt 수신 기준이며 관제 앱의 처리 완료는 별도 확인이 필요하다. 패널을 열기 전의 이벤트는 재생하지 않는다.
 
 관제 연결 상태와 통행 차단 사유, 경과 시간, 정지 ID를 함께 확인한다. 30초 전 통행이 가능해지면 자동으로 재시도한다. 보호정지 이후에는 관제 RESUME을 기다린다. 로그 초기화는 화면에 쌓인 기록만 지운다.
 
