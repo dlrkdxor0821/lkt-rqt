@@ -1,5 +1,6 @@
 """Read-only projection of the Outdoor crossing topics. All ages use local receipt time."""
 import json
+import math
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -333,6 +334,22 @@ NAV_PHASES = {'PLANNING': '경로 생성 중', 'PLAN_FAILED': '경로 생성 실
               'FOLLOWING': '경로 추종 중', 'FOLLOW_FAILED': '경로 생성 후 제어기 추종 실패'}
 
 
+def header_speeds(m, odom, now):
+    def speed(value):
+        if type(value) not in (float, int):
+            return '—'
+        try:
+            if not math.isfinite(value * 3.6):
+                return '—'
+        except OverflowError:
+            return '—'
+        return f'{value:.3f} m/s · {value * 3.6:.2f} km/h'
+
+    cruise = m.recent(SAFETY, now, 1.5).get('cruise_target_mps')
+    measured = odom[1] if odom and now - odom[0] <= 0.5 else None
+    return speed(cruise), speed(measured)
+
+
 def header_reason(m, now):
     robot = m.recent(STATUS, now, 3)
     safety = m.recent(SAFETY, now)
@@ -341,13 +358,13 @@ def header_reason(m, now):
     if safety.get('safety_stop'):
         why = str(safety.get('safety_stop_reason') or '')
         # A missing route is expected after the BT cancels a goal for a hazard.
-        if why in ('normal_route_proof_pending', 'crosswalk_zone_unavailable'):
+        if why in ('normal_route_proof_pending', 'PATH_PROOF_PENDING', 'crosswalk_zone_unavailable'):
             progress = m.recent(PROGRESS, now, 1.5)
             if (progress.get('active') and progress.get('hold_cause')
                     and robot.get('operation_state') != 'IDLE'
                     and (not robot.get('task_id') or progress.get('task_id') == robot['task_id'])):
                 return str(progress['hold_cause'])
-            return '경로 안전 확인 대기' if why == 'normal_route_proof_pending' else '횡단구역 개방 확인 대기'
+            return '횡단구역 개방 확인 대기' if why == 'crosswalk_zone_unavailable' else '경로 안전 확인 대기'
         return '보행자 근접 정지' if 'person' in why else '안전 정지 · ' + (why or '사유 미확인')
     if robot.get('human_blocked'):
         return '보행자 감지'

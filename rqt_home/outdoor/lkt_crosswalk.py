@@ -10,6 +10,7 @@ from python_qt_binding.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
+from nav_msgs.msg import Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
@@ -18,7 +19,7 @@ from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
-    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, describe, header_reason, side_comparison,
+    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, describe, header_reason, header_speeds, side_comparison,
 )
 
 INK = '#192d44'
@@ -140,17 +141,35 @@ class Crosswalk(Plugin):
         self.widget.setObjectName('crosswalk')
         self.widget.setWindowTitle('Outdoor · 횡단보도 BT')
         self.widget.setStyleSheet(STYLE)
-        self.widget.setMinimumSize(1110, 712)
+        self.widget.setMinimumWidth(1110)
         outer = QVBoxLayout(self.widget)
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(10)
         head, line = card(True, 'head')
         line.addWidget(label('횡단보도 BT', 20, 'white', True))
         line.addSpacing(14)
+        info = QVBoxLayout()
+        info.setSpacing(1)
         self.robot = flex(label('', 13, '#cee0f6'))
-        line.addWidget(self.robot, 5)
         self.cause = flex(label('', 13, '#ffe1a1', True))
-        line.addWidget(self.cause, 4)
+        info.addWidget(self.robot)
+        info.addWidget(self.cause)
+        line.addLayout(info, 1)
+        titles, values = QVBoxLayout(), QVBoxLayout()
+        titles.setSpacing(1)
+        values.setSpacing(1)
+        self.cruise = label('—', 13, 'white', True)
+        self.speed = label('—', 13, '#9debd9', True)
+        for title, item, tip in (
+                ('순항 목표 속도', self.cruise, '/navigation/speed_policy_state · cruise_target_mps'),
+                ('현재 속도', self.speed, '/tron/odom · twist.twist.linear.x · 후진은 음수')):
+            item.setToolTip(tip)
+            item.setMinimumWidth(item.fontMetrics().horizontalAdvance('-0.000 m/s · -00.00 km/h'))
+            titles.addWidget(label(title, 12, '#bad2eb', True))
+            values.addWidget(item)
+        line.addLayout(titles)
+        line.addLayout(values)
+        line.addSpacing(8)
         line.addWidget(label('ROS  ' + os.getenv('ROS_DOMAIN_ID', '0'), 12, '#bad2eb', True))
         self.connection = label('●   수신 대기', 13, 'white', True)
         line.addSpacing(10)
@@ -307,7 +326,9 @@ class Crosswalk(Plugin):
         self.sensor = flex(label('', 13, MUTED))
         outer.addWidget(self.sensor)
         context.add_widget(self.widget)
-        self.subscriptions = []
+        self.odom = None
+        self.subscriptions = [self.node.create_subscription(
+            Odometry, '/tron/odom', self.receive_odom, qos_profile_sensor_data)]
         qos = {
             TARGET: QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
             TRIAL: QoSProfile(depth=10),
@@ -324,6 +345,9 @@ class Crosswalk(Plugin):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(160)
         self.refresh()
+
+    def receive_odom(self, message):
+        self.odom = (time.monotonic(), message.twist.twist.linear.x)
 
     def receive(self, topic, message):
         raw = message.data
@@ -354,6 +378,9 @@ class Crosswalk(Plugin):
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
         show_text(self.robot, '   /   '.join(str(x) for x in info if x) or 'Outdoor')
         show_text(self.cause, header_reason(m, now))
+        cruise, measured = header_speeds(m, self.odom, now)
+        self.cruise.setText(cruise)
+        self.speed.setText(measured)
         stage = m.phase(now)
         progress = m.progress
         active = stage in NAMES and stage != 'DONE'

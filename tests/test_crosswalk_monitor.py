@@ -390,3 +390,28 @@ def test_heartbeat_reports_are_independent_of_network_connectivity():
     assert describe('/crosswalk/link', {'online': False}) == '하트비트 미수신'
     assert describe('/crosswalk/link', {'online': True}) == '하트비트 수신'
     assert describe('/crosswalk/link', {}) == '하트비트 미확인'
+
+
+def test_cruise_and_signed_odom_use_independent_freshness():
+    from crosswalk_monitor import SAFETY, header_speeds
+    m = Monitor()
+    assert header_speeds(m, None, 1) == ('—', '—')
+    m.feed(SAFETY, '{"cruise_target_mps":0.833,"crosswalk_speed_active":false}', 1)
+    assert header_speeds(m, (1, -0.5), 1) == ('0.833 m/s · 3.00 km/h', '-0.500 m/s · -1.80 km/h')
+    assert header_speeds(m, (1, 0), 1)[1] == '0.000 m/s · 0.00 km/h'
+    assert header_speeds(m, (1, 0.5), 1.6) == ('0.833 m/s · 3.00 km/h', '—')
+    assert header_speeds(m, (2.7, 1), 2.7) == ('—', '1.000 m/s · 3.60 km/h')
+    for bad in (True, None, '1.2', float('nan'), float('inf')):
+        m.feed(SAFETY, json.dumps(dict(cruise_target_mps=bad)), 3)
+        assert header_speeds(m, (3, bad), 3) == ('—', '—')
+
+
+def test_route_proof_does_not_hide_curb_retry():
+    from crosswalk_monitor import SAFETY, header_reason
+    m = Monitor()
+    cause = '측면 위험 해소 · 새 횡단 허가 필요'
+    m.feed(PROGRESS, json.dumps(dict(stage='CROSS', session_id='s', active=True,
+                                    directive='HOLD', hold_cause=cause, curb_regrant=True)), 1)
+    for why in ('normal_route_proof_pending', 'PATH_PROOF_PENDING'):
+        m.feed(SAFETY, json.dumps(dict(safety_stop=True, safety_stop_reason=why)), 1)
+        assert header_reason(m, 1) == cause
