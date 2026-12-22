@@ -11,6 +11,8 @@ from python_qt_binding.QtWidgets import (
     QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import ParameterType
+from rcl_interfaces.srv import GetParameters
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
@@ -19,9 +21,11 @@ from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
-    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, describe, header_reason, header_speeds, side_comparison,
+    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, describe,
+    header_reason, header_speeds, side_comparison,
 )
 
+CRUISE_PARAMS = ['cruise_target_velocity', 'crosswalk_cruise_target_velocity']
 INK = '#192d44'
 MUTED = '#60748b'
 BLUE = '#175ad0'
@@ -158,10 +162,12 @@ class Crosswalk(Plugin):
         titles, values = QVBoxLayout(), QVBoxLayout()
         titles.setSpacing(1)
         values.setSpacing(1)
+        self.configured = label('—', 13, 'white', True)
         self.cruise = label('—', 13, 'white', True)
         self.speed = label('—', 13, '#9debd9', True)
         for title, item, tip in (
-                ('순항 목표 속도', self.cruise, '/navigation/speed_policy_state · cruise_target_mps'),
+                ('순항 목표', self.configured, '/navigation_safety_governor · ' + ' / '.join(CRUISE_PARAMS)),
+                ('적용 순항', self.cruise, '/navigation/speed_policy_state · cruise_target_mps'),
                 ('현재 속도', self.speed, '/tron/odom · twist.twist.linear.x · 후진은 음수')):
             item.setToolTip(tip)
             item.setMinimumWidth(item.fontMetrics().horizontalAdvance('-0.000 m/s · -00.00 km/h'))
@@ -326,6 +332,9 @@ class Crosswalk(Plugin):
         self.sensor = flex(label('', 13, MUTED))
         outer.addWidget(self.sensor)
         context.add_widget(self.widget)
+        self.cruise_reader = self.node.create_client(GetParameters, '/navigation_safety_governor/get_parameters')
+        self.cruise_request = self.cruise_params = None
+        self.last_read = float('-inf')
         self.odom = None
         self.subscriptions = [self.node.create_subscription(
             Odometry, '/tron/odom', self.receive_odom, qos_profile_sensor_data)]
@@ -345,6 +354,28 @@ class Crosswalk(Plugin):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(160)
         self.refresh()
+
+    def poll_cruise(self, now):
+        # Fetch both settings together so a profile change never needs a GUI-thread wait.
+        pending = self.cruise_request
+        if pending is not None:
+            if now - self.last_read > 2:
+                pending.cancel()
+            elif not pending.done():
+                return
+            elif not pending.cancelled() and pending.exception() is None:
+                values = pending.result().values
+                if len(values) == len(CRUISE_PARAMS):
+                    self.cruise_params = self.last_read, tuple(
+                        v.double_value if v.type == ParameterType.PARAMETER_DOUBLE else None for v in values)
+            self.cruise_request = None
+        if now - self.last_read >= 1:
+            self.last_read = now
+            if self.cruise_reader.service_is_ready():
+                try:
+                    self.cruise_request = self.cruise_reader.call_async(GetParameters.Request(names=CRUISE_PARAMS))
+                except RuntimeError:
+                    self.cruise_params = None
 
     def receive_odom(self, message):
         self.odom = (time.monotonic(), message.twist.twist.linear.x)
@@ -378,6 +409,8 @@ class Crosswalk(Plugin):
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
         show_text(self.robot, '   /   '.join(str(x) for x in info if x) or 'Outdoor')
         show_text(self.cause, header_reason(m, now))
+        self.poll_cruise(now)
+        self.configured.setText(configured_cruise(m, self.cruise_params, now))
         cruise, measured = header_speeds(m, self.odom, now)
         self.cruise.setText(cruise)
         self.speed.setText(measured)
@@ -582,6 +615,9 @@ class Crosswalk(Plugin):
 
     def shutdown_plugin(self):
         self.timer.stop()
+        if self.cruise_request is not None:
+            self.cruise_request.cancel()
+        self.node.destroy_client(self.cruise_reader)
         self.missions.close()
         self.controls.close()
         for sub in self.subscriptions:

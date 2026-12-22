@@ -334,17 +334,33 @@ NAV_PHASES = {'PLANNING': '경로 생성 중', 'PLAN_FAILED': '경로 생성 실
               'FOLLOWING': '경로 추종 중', 'FOLLOW_FAILED': '경로 생성 후 제어기 추종 실패'}
 
 
-def header_speeds(m, odom, now):
-    def speed(value):
-        if type(value) not in (float, int):
+def speed(value):
+    if type(value) not in (float, int):
+        return '—'
+    try:
+        if not math.isfinite(value * 3.6):
             return '—'
-        try:
-            if not math.isfinite(value * 3.6):
-                return '—'
-        except OverflowError:
-            return '—'
-        return f'{value:.3f} m/s · {value * 3.6:.2f} km/h'
+    except OverflowError:
+        return '—'
+    return f'{value:.3f} m/s · {value * 3.6:.2f} km/h'
 
+
+def configured_cruise(m, params, now):
+    active = m.recent(SAFETY, now, 1.5).get('crosswalk_speed_active')
+    if type(active) is not bool or params is None or now - params[0] > 3:
+        return '—'
+    normal, crossing = params[1]
+    return speed(crossing if active else normal)
+
+
+def manual_applied(m, now):
+    p = m.recent(PROGRESS, now, 1.5)
+    return (p.get('robot_id') == 'LKR-T2-001' and p.get('active') is True
+            and p.get('stage') == 'CROSS' and p.get('directive') == 'MOVE'
+            and p.get('crossing_verdict_source') == 'manual')
+
+
+def header_speeds(m, odom, now):
     cruise = m.recent(SAFETY, now, 1.5).get('cruise_target_mps')
     measured = odom[1] if odom and now - odom[0] <= 0.5 else None
     return speed(cruise), speed(measured)

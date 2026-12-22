@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from python_qt_binding.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
 )
-from crosswalk_monitor import command, mode_idle, reported_mode
+from crosswalk_monitor import command, manual_applied, mode_idle, reported_mode
 
 
 class LocalAPI(http.client.HTTPConnection):
@@ -300,10 +300,13 @@ class Controls:
                 ('GO', self.go, self.go or (grant and not self.switch and not self.pending)),
                 ('STOP', held or self.stop, held or phase == 'CROSS')):
             b = self.buttons[kind]
-            title = '횡단 허가' if kind == 'GO' else '횡단 정지'
-            paused = kind == 'GO' and on and (held or self.stop)
-            b.setText(title + ('  보류' if paused else '  ON' if on else '  OFF'))
-            b.setChecked(bool(on))
+            applied = kind == 'GO' and manual_applied(self.monitor, now)
+            if kind == 'GO':
+                text = '수동 허가 적용 중' if applied else '허가 전송 중' if on else '횡단 허가  OFF'
+            else:
+                text = '횡단 정지  ON' if on else '횡단 정지  OFF'
+            b.setText(text)
+            b.setChecked(bool(on or applied))
             b.setEnabled(bool(connected and self.token and enabled and
                               (kind == 'GO' or not self.stop or held)))
         payload = self.stop or (None if held else self.go)

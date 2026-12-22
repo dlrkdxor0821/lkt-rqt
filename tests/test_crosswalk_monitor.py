@@ -415,3 +415,38 @@ def test_route_proof_does_not_hide_curb_retry():
     for why in ('normal_route_proof_pending', 'PATH_PROOF_PENDING'):
         m.feed(SAFETY, json.dumps(dict(safety_stop=True, safety_stop_reason=why)), 1)
         assert header_reason(m, 1) == cause
+
+
+def test_configured_cruise_is_independent_of_applied_ramp_and_speed_cap():
+    from crosswalk_monitor import SAFETY, configured_cruise, header_speeds
+    m = Monitor()
+    params = (1, (0.833, 1.389))
+    def check(active, now=1, values=params):
+        m.feed(SAFETY, json.dumps(dict(crosswalk_speed_active=active, cruise_target_mps=0.4,
+                                        target_mps=1.48)), now)
+        return configured_cruise(m, values, now)
+    assert check(False) == '0.833 m/s · 3.00 km/h'
+    assert check(True) == '1.389 m/s · 5.00 km/h'
+    assert header_speeds(m, None, 1)[0] == '0.400 m/s · 1.44 km/h'
+    assert check(1) == check(None) == '—'
+    assert check(True, values=None) == '—'
+    assert check(True, values=(1, (1.0, None))) == '—'
+    assert configured_cruise(m, params, 2.6) == '—'
+    assert check(False, now=4.1) == '—'
+
+
+def test_accepted_manual_grant_is_only_displayed_during_fresh_move():
+    from crosswalk_monitor import manual_applied, command
+    m = Monitor()
+    p = dict(active=True, session_id='s', robot_id='LKR-T2-001', stage='CROSS',
+             directive='MOVE', crossing_verdict_source='manual', curb_regrant=True,
+             decision_mode='OR', mode_seq=17, manual_cycle_id='cycle', manual_go_enabled=True,
+             selected_entry_id='A-2')
+    m.feed(PROGRESS, json.dumps(p), 1)
+    assert manual_applied(m, 1)
+    assert not command(m, 'GO', 1)
+    assert not manual_applied(m, 3)
+    for change in (dict(directive='HOLD'), dict(crossing_verdict_source='real'),
+                   dict(stage='EXIT_DONE'), dict(active=False)):
+        m.feed(PROGRESS, json.dumps(dict(p, **change)), 1)
+        assert not manual_applied(m, 1)
