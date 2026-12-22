@@ -15,6 +15,7 @@ from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
 
 from crosswalk_controls import Controls
+from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, CROSSWALK_VIEW, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT,
@@ -168,6 +169,10 @@ class Crosswalk(Plugin):
         controls, line = card(horizontal=True)
         self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
         outer.addWidget(controls)
+        missions, line = card(horizontal=True)
+        line.addWidget(label("Web Viz 미션", 13, INK, True))
+        self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
+        outer.addWidget(missions)
         diagnostics = row()
         self.diagnostics = [flex(label('', 12, MUTED, True)) for _ in range(3)]
         for item, stretch in zip(self.diagnostics, (2, 7, 7)):
@@ -327,6 +332,7 @@ class Crosswalk(Plugin):
                 self.append_trial(m.received_at[topic], raw)
         now = time.monotonic()
         self.controls.refresh(now)
+        self.missions.refresh()
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
             show_text(item, text, tones[tone])
@@ -538,6 +544,7 @@ class Crosswalk(Plugin):
 
     def shutdown_plugin(self):
         self.timer.stop()
+        self.missions.close()
         self.controls.close()
         for sub in self.subscriptions:
             self.node.destroy_subscription(sub)

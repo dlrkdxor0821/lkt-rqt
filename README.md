@@ -41,6 +41,8 @@ nano rqt_home/config.env        # ROBOT_IP / ROS_DOMAIN_ID / WIFI_SSID
 
 호스트에서 `./lkt-rqt -p outdoor crosswalk`를 실행한다. Jetson-004 SSH로 접속해 로봇 안에서 Web Viz 관리자 로그인을 자동으로 수행한다. 비밀번호는 로봇에 유지하고 발급된 토큰만 표준 입력으로 받아 관리자 역할을 확인한다. 자동 로그인 실패 시 다시 로그인 버튼을 사용한다. 토큰 만료 시 창을 다시 열면 자동 로그인한다. 조회에는 로그인이 필요 없다. 전송은 SSH 터널을 통해 Web Viz의 `/api/v1/lkt/crosswalk/input`을 사용한다. 브로커 확인은 MQTT 발행 결과이며 BT 반응은 단계와 동작 지시에서 확인한다.
 
+**Web Viz 미션**에서 Jetson-004에 저장된 TRON2 작업을 선택한다. 새로고침으로 목록을 갱신한다. **미션 실행…**은 전송 미리보기만 열고 **실기 실행**을 눌러야 Web Viz가 실제 미션을 발행한다. 대상은 `outdoorcert/robot/task/LKR-T2-001`이다. 발행 후 표시되는 실행 ID로 Web Viz 이력과 로봇 상태를 대조한다. 응답이 불확실할 때는 재전송 전에 이력을 확인한다. **횡단 정지**는 횡단 중에만 동작한다.
+
 - **횡단 허가**는 통제된 시험에서 `bt.launch.py`의 `crosswalk_mock_test:=true`로 시작한 경우에만 AI 신호 대기 단계에서 켤 수 있다. 기본 설정은 꺼짐이다. 같은 대기점의 GO를 약 0.32초 간격으로 보낸다. 이미 해당 세션의 실제 AI 판정을 수신했다면 수동 GO는 출발을 허가하지 않는다. OFF는 반복 발행을 중단한다. 이미 시작한 횡단을 멈추려면 횡단 정지를 사용한다.
 - **횡단 정지**는 반대편 이동 중 같은 ID의 STOP을 반복한다. 허가보다 정지가 우선이다. OFF는 해당 수동 정지만 RESUME으로 해제하며 로봇이 다시 움직일 수 있다. 라이다·AI·비상정지는 독립적으로 유지한다. 앱 종료나 통신 단절 시 자동으로 해제하지 않는다. 재접속하면 현재 수동 정지를 확인해 해제할 수 있다.
 - MQTT 입력은 `test/crosswalk/jetson-004/input`이다. 세션 변경, 진행 정보 만료, 전송 실패 시 반복 발행을 중단한다. 관제 상태 `outdoorcert/robot/status/LKR-T2-001`의 `crosswalk`에 출발측 진입 랜드마크 `entry_id`(전용 진입점이 없으면 현재 대기점 ID), 신호등 `signal`(PRESENT/ABSENT), 단계 `phase`가 담긴다. 그룹이 있으면 `group_id`와 후보 목록 `nodes`도 담긴다.
