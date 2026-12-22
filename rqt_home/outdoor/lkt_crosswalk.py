@@ -406,6 +406,8 @@ class Crosswalk(Plugin):
         reason = progress.get('reason') or '횡단보도 미션을 기다리고 있습니다.'
         reasons = {
             'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
+            'Waiting for manual crossing grant': '수동 시험 · 횡단 허가를 기다리고 있습니다.',
+            'Manual crossing blocked by safety veto': '수동 시험 · 불충족 또는 안전 정지로 출발 보류',
             'Waiting for fresh crossing verdict': '현재 대기점의 새 AI 판정을 기다리고 있습니다.',
             'Reached wait landmark': '대기점 도착',
             'Face wait landmark heading': '랜드마크에 저장된 방향으로 회전 중',

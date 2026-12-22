@@ -8,9 +8,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from python_qt_binding.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPushButton,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
 )
-from crosswalk_monitor import command
+from crosswalk_monitor import command, reported_mode
 
 
 class LocalAPI(http.client.HTTPConnection):
@@ -75,6 +75,22 @@ class Controls:
         self.login.clicked.connect(self.authenticate)
         row.addWidget(self.login)
         row.addWidget(status, 1)
+        self.revoke = self.switch = None
+        self.sent_cycle = ''
+        self.modes = {}
+        title = QLabel('횡단 판단 모드')
+        title.setStyleSheet('color:#192d44;font-weight:bold;font-size:13px;')
+        row.addWidget(title)
+        for mode, title, color in [('AUTO', 'AI 자동', '#175ad0'), ('MANUAL', '수동 시험', '#995100')]:
+            b = QPushButton(title)
+            b.setCheckable(True)
+            b.setEnabled(False)
+            b.setStyleSheet('QPushButton:checked {background:' + color +
+                            ';color:white;font-weight:bold;} QPushButton:disabled:!checked {color:#8695aa;}')
+            b.clicked.connect(lambda checked, target=mode: self.change_mode(target))
+            self.modes[mode] = b
+            row.addWidget(b)
+        row.addSpacing(10)
         self.buttons = {}
         for kind, title, color in [('GO', '횡단 허가', '#087956'), ('STOP', '횡단 정지', '#b62538')]:
             b = QPushButton(title)
@@ -112,16 +128,49 @@ class Controls:
 
     def send(self, payload):
         self.kind = payload.get('kind', 'LOGIN')
+        self.sent_cycle = payload.get('cycle_id', '')
         self.pending = self.pool.submit(post, payload, self.token)
         self.due = time.monotonic() + .30
         self.login.setEnabled(False)
 
+    def change_mode(self, target):
+        self.modes[target].setChecked(False)  # Only robot telemetry sets the highlighted mode.
+        request = command(self.monitor, target, time.monotonic())
+        if not request or not self.token or self.go or self.pending or self.switch or self.revoke:
+            return
+        initial_seq = self.monitor.progress.get('mode_seq')
+        box = QMessageBox(self.login)
+        box.setWindowTitle('횡단 판단 모드 전환')
+        if target == 'MANUAL':
+            box.setText('현재 횡단을 수동 시험 모드로 바꿀까요?')
+            box.setInformativeText('통제된 실내에서만 사용하세요. AI 판정은 계속 표시되며, '
+                                   '판정 불가 시 수동 허가로 출발할 수 있습니다. 불충족·위험 정지 중에는 출발하지 않습니다.')
+        else:
+            box.setText('AI 자동 모드로 돌아갈까요?')
+            box.setInformativeText('새 AI 허가가 도착하면 로봇이 출발할 수 있습니다.')
+        accept = box.addButton('전환', QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton('유지', QMessageBox.RejectRole))
+        box.exec_()
+        if box.clickedButton() != accept:
+            return
+        now = time.monotonic()
+        if (command(self.monitor, target, now) != request or not self.token
+                or self.monitor.progress.get('mode_seq') != initial_seq
+                or self.go or self.pending or self.switch or self.revoke):
+            self.status.setText('상태 변경 · 전환 요청 취소')
+            return
+        self.switch = (target, request['session_id'], None, now + 5)
+        self.status.setText('판단 모드 전환 요청 중')
+        self.send(request)
+        self.refresh(now)
+
     def toggle(self, kind, checked):
         now = time.monotonic()
         if kind == 'GO':
-            self.go = command(self.monitor, 'GO', now) if checked else None
-            if self.go and self.go['kind'] != 'GO':
-                self.go = None
+            grant = command(self.monitor, 'GO', now)
+            if not checked and self.go and self.go == grant:
+                self.revoke = self.go
+            self.go = grant if checked and grant and grant['kind'] == 'GO' else None
         elif checked:
             self.stop = command(self.monitor, 'STOP', now)
         else:
@@ -140,6 +189,12 @@ class Controls:
                     self.token = result
                     self.login.setText('관리자 연결됨')
                     self.status.setText('MQTT 준비')
+                elif self.kind == 'SIGNAL' and self.switch:
+                    target, session, _, deadline = self.switch
+                    self.switch = (target, session, result, deadline)
+                    self.status.setText('로봇 모드 응답 대기')
+                elif self.kind == 'SIGNAL' and self.sent_cycle.startswith('rqt:revoke:'):
+                    self.status.setText('허가 철회 · 브로커 확인')
                 else:
                     self.status.setText(f'{self.kind} 브로커 확인 · {result}')
             except Exception as exc:
@@ -150,18 +205,36 @@ class Controls:
                 self.status.setText('전송 미확인 · ' + error)
             self.pending = None
         self.login.setEnabled(connected and not self.token and not self.pending)
-        if not connected or phase not in ('PERMIT', 'CROSS', 'EXIT_DONE') or p.get('robot_id') != 'LKR-T2-001':
-            self.go = self.stop = None
-            if not self.pending:
+        live = (phase in ('ENTRY', 'TURN', 'PERMIT', 'CROSS', 'EXIT_DONE')
+                and p.get('robot_id') == 'LKR-T2-001')
+        mode = reported_mode(p) if live else None
+        if not connected or not self.token or not live:
+            self.go = self.stop = self.revoke = self.switch = None
+            if not self.pending and self.token:
                 self.status.setText('SSH 연결 필요' if not connected else 'MQTT · 횡단 세션 대기')
-        if phase == 'EXIT_DONE':
+        if self.switch:
+            target, session, seq, deadline = self.switch
+            if p.get('session_id') != session or now >= deadline:
+                self.switch = None
+                self.status.setText('로봇 모드 변경 미확인')
+            elif type(seq) is int and p.get('mode_seq') == seq and mode == target:
+                self.switch = None
+                self.status.setText('로봇 적용 · ' + self.modes[target].text())
+        grant = command(self.monitor, 'GO', now) if phase == 'PERMIT' else None
+        if self.go != grant:
             self.go = None
-            if self.stop and self.stop['kind'] == 'STOP':
-                self.stop = None
-        if self.go and (p.get('session_id') != self.go['session_id']
-                        or not p.get('manual_go_enabled')
-                        or self.go['cycle_id'] != 'rqt:' + str(p.get('selected_entry_id'))):
-            self.go = None
+        if self.revoke != grant:
+            self.revoke = None
+        if self.revoke and not self.pending:
+            self.send(dict(kind='SIGNAL', state='UNKNOWN', session_id=self.revoke['session_id'],
+                           cycle_id='rqt:revoke:' + self.revoke['cycle_id']))
+            self.revoke = None
+        for target, button in self.modes.items():
+            button.setChecked(mode == target)
+            button.setEnabled(bool(connected and self.token and not self.go and not self.pending
+                                   and not self.switch and command(self.monitor, target, now)))
+        if phase == 'EXIT_DONE' and self.stop and self.stop['kind'] == 'STOP':
+            self.stop = None
         if self.stop and (phase not in ('CROSS', 'EXIT_DONE') or p.get('session_id') != self.stop['session_id']):
             self.stop = None
         held = p.get('rqt_stop_id') if phase in ('CROSS', 'EXIT_DONE') else None
@@ -170,7 +243,7 @@ class Controls:
         if phase == 'PERMIT' and not p.get('manual_go_enabled') and not self.pending:
             self.status.setText('AI 자동 모드 · 수동 허가 꺼짐')
         for kind, on, enabled in (
-                ('GO', self.go, self.go or (phase == 'PERMIT' and command(self.monitor, 'GO', now))),
+                ('GO', self.go, self.go or (grant and not self.switch and not self.pending)),
                 ('STOP', held or self.stop, held or phase == 'CROSS')):
             b = self.buttons[kind]
             title = '횡단 허가' if kind == 'GO' else '횡단 정지'

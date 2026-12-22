@@ -77,6 +77,11 @@ def describe(topic, data):
         return ('정지  ·  ' + str(data.get('safety_stop_reason') or '안전 정지')
                 if data.get('safety_stop') else '안전 정지 없음')
     if topic == '/crosswalk/ai_input':
+        cycle = str(data.get('cycle_id', ''))
+        if data.get('kind') == 'SIGNAL' and cycle.startswith('rqt:mode:'):
+            return '판단 모드 요청 · ' + cycle.split(':')[-1]
+        if data.get('kind') == 'SIGNAL' and cycle.startswith('rqt:revoke:'):
+            return '수동 허가 철회 요청'
         return '  ·  '.join(str(data[k]) for k in ('kind', 'state', 'stop_id') if data.get(k))
     if topic == TARGET:
         return f"그룹 {data.get('group_id', '—')}  ·  {data.get('signal', '—')}"
@@ -288,6 +293,13 @@ class Monitor:
         return d.get('stage', 'IDLE')
 
 
+def reported_mode(p):
+    mode, seq = p.get('decision_mode'), p.get('mode_seq')
+    if mode in ('AUTO', 'MANUAL') and type(seq) is int and seq >= 0:
+        return mode
+    return None
+
+
 def command(monitor, button, now):
     """Construct a Web Viz input only for the currently displayed crossing."""
     from uuid import uuid4
@@ -296,6 +308,11 @@ def command(monitor, button, now):
             or p.get('session_id') != monitor.session):
         return None
     session = monitor.session
+    if button in ('MANUAL', 'AUTO'):
+        if (p.get('stage') in ('ENTRY', 'TURN', 'PERMIT') and p.get('manual_go_enabled') is True
+                and not p.get('stop_id') and reported_mode(p) and reported_mode(p) != button):
+            return dict(session_id=session, kind='SIGNAL', state='UNKNOWN', cycle_id='rqt:mode:' + button)
+        return None
     if p.get('stage') in ('CROSS', 'EXIT_DONE'):
         stop = p.get('rqt_stop_id')
         if button == 'STOP' and not stop and p['stage'] == 'CROSS':
@@ -303,7 +320,9 @@ def command(monitor, button, now):
         if button == 'GO' and isinstance(stop, str) and stop.startswith('rqt:'):
             return dict(session_id=session, kind='RESUME', stop_id=stop)
     entry = p.get('selected_entry_id')
+    cycle = p.get('manual_cycle_id')
     if (button == 'GO' and p.get('stage') == 'PERMIT' and p.get('manual_go_enabled') is True
-            and isinstance(entry, str) and 0 < len(entry) <= 124):
-        return dict(session_id=session, kind='GO', cycle_id='rqt:' + entry)
+            and reported_mode(p) == 'MANUAL' and p['mode_seq'] > 0
+            and isinstance(entry, str) and entry and isinstance(cycle, str) and 0 < len(cycle) <= 117):
+        return dict(session_id=session, kind='GO', cycle_id=cycle)
     return None

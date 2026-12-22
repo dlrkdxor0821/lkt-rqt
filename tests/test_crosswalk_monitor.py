@@ -102,7 +102,13 @@ def test_manual_inputs_are_scoped_to_robot_stage_and_fresh_session():
         return command(m, kind, now)
     assert not select()
     d['manual_go_enabled'] = True
-    assert select() == dict(session_id='s', kind='GO', cycle_id='rqt:A-2')
+    assert not select()  # Older supervisor without an acknowledged mode.
+    d.update(decision_mode='AUTO', mode_seq=0)
+    assert not select()
+    assert select('MANUAL') == dict(session_id='s', kind='SIGNAL', state='UNKNOWN',
+                                     cycle_id='rqt:mode:MANUAL')
+    d.update(decision_mode='MANUAL', mode_seq=15, manual_cycle_id='permit-15')
+    assert select() == dict(session_id='s', kind='GO', cycle_id='permit-15')
     assert not select(now=3)
     assert not select('STOP')
     d['stage'] = 'CROSS'
@@ -223,3 +229,31 @@ def test_pause_comparison_is_scoped_to_fresh_ros_and_broker_state():
     m.feed(MQTT_STATUS, json.dumps(dict(paused, crosswalk={'phase': 'COMPLETED'})), 3)
     assert '불일치' in m.diagnostics(3)[2][0]
     assert 'ROS 지연' in m.diagnostics(4.1)[2][0]
+
+
+def test_decision_mode_changes_while_approaching_or_waiting_only():
+    from crosswalk_monitor import command
+    m = Monitor()
+    p = dict(active=True, session_id='s', robot_id='LKR-T2-001', decision_mode='MANUAL',
+             mode_seq=17, manual_go_enabled=True, selected_entry_id='w')
+    for stage in ('ENTRY', 'TURN', 'PERMIT', 'CROSS', 'EXIT_DONE', 'DONE'):
+        m.feed(PROGRESS, json.dumps(dict(p, stage=stage)), 1)
+        assert not command(m, 'GO', 1)
+        assert not command(m, 'MANUAL', 1)
+        assert not command(m, 'AUTO', 3)
+        if stage in ('ENTRY', 'TURN', 'PERMIT'):
+            assert command(m, 'AUTO', 1)['cycle_id'] == 'rqt:mode:AUTO'
+        else:
+            assert command(m, 'AUTO', 1) is None
+
+
+def test_unverified_or_expired_manual_cycle_does_not_grant():
+    from crosswalk_monitor import command
+    m = Monitor()
+    p = dict(active=True, session_id='s', robot_id='LKR-T2-001', decision_mode='MANUAL',
+             mode_seq=17, manual_go_enabled=True, selected_entry_id='w', stage='PERMIT',
+             manual_cycle_id='token')
+    for changes in (dict(mode_seq=True), dict(mode_seq=0), dict(manual_cycle_id=None),
+                    dict(active=False), dict(manual_go_enabled=False), dict(decision_mode='AUTO')):
+        m.feed(PROGRESS, json.dumps(dict(p, **changes)), 1)
+        assert not command(m, 'GO', 1)
