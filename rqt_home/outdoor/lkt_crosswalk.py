@@ -17,7 +17,7 @@ from std_msgs.msg import Bool, String
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
-    ACTIONS, CROSSWALK_VIEW, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
+    ACTIONS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT,
 )
 
@@ -357,9 +357,11 @@ class Crosswalk(Plugin):
                   mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')
         cmd = progress.get('directive') if active else None
         target = progress.get('target_id')
+        source = grant_source(progress)
+        detail = ' · '.join(x for x in (cmd, source, target or '—') if x)
         self.tile('BT 동작 지시', ACTIONS.get(cmd, '완료' if stage == 'DONE' else '대기'),
                   {'HOLD': AMBER, 'FAIL': RED, 'COMPLETE': GREEN}.get(cmd, BLUE if active else MUTED),
-                  f'{cmd}   ·   {target or "—"}' if cmd else '/crosswalk/progress')
+                  detail if cmd else '/crosswalk/progress')
         lamp = str(verdict.get('lamp') or '').lower()
         signal = progress.get('signal') if active else None
         if signal == 'ABSENT' or verdict.get('mode') == 'unsignalized':
@@ -407,7 +409,9 @@ class Crosswalk(Plugin):
         reasons = {
             'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
             'Waiting for manual crossing grant': '수동 시험 · 횡단 허가를 기다리고 있습니다.',
-            'Manual crossing blocked by safety veto': '수동 시험 · 불충족 또는 안전 정지로 출발 보류',
+            'Waiting for AI or manual crossing grant': 'AI 또는 수동 · 허가 OFF여도 AI 충족 시 출발 가능',
+            'Manual crossing blocked by safety veto': '불충족 또는 안전 정지로 출발 보류',
+            'Crossing verdict requires HOLD': '횡단 중 AI 정지 요청 또는 판정에 따라 정지',
             'Waiting for fresh crossing verdict': '현재 대기점의 새 AI 판정을 기다리고 있습니다.',
             'Reached wait landmark': '대기점 도착',
             'Face wait landmark heading': '랜드마크에 저장된 방향으로 회전 중',

@@ -77,13 +77,14 @@ class Controls:
         row.addWidget(status, 1)
         self.revoke = self.switch = None
         self.sent_cycle = ''
-        self.reserved = False
+        self.reserved = None
         self.reserved_after = None
         self.modes = {}
         title = QLabel('횡단 판단 모드')
         title.setStyleSheet('color:#192d44;font-weight:bold;font-size:13px;')
         row.addWidget(title)
-        for mode, title, color in [('AUTO', 'AI 자동', '#175ad0'), ('MANUAL', '수동 시험', '#995100')]:
+        for mode, title, color in [('AUTO', 'AI 자동', '#175ad0'), ('MANUAL', '수동 시험', '#995100'),
+                                   ('OR', 'AI 또는 수동', '#6550a0')]:
             b = QPushButton(title)
             b.setCheckable(True)
             b.setEnabled(False)
@@ -92,6 +93,7 @@ class Controls:
             b.clicked.connect(lambda checked, target=mode: self.change_mode(target))
             self.modes[mode] = b
             row.addWidget(b)
+        self.modes['OR'].setToolTip('횡단 허가가 OFF여도 AI 충족으로 출발할 수 있습니다.')
         row.addSpacing(10)
         self.buttons = {}
         for kind, title, color in [('GO', '횡단 허가', '#087956'), ('STOP', '횡단 정지', '#b62538')]:
@@ -138,8 +140,9 @@ class Controls:
     def change_mode(self, target):
         now = time.monotonic()
         idle = mode_idle(self.monitor, now)
-        if idle and (target == 'AUTO' or self.reserved):
-            self.reserved = target == 'MANUAL'
+        if idle and (target == 'AUTO' or self.reserved == target):
+            if target == 'AUTO':
+                self.reserved = None
             self.refresh(now)
             return
         self.modes[target].setChecked(False)
@@ -155,6 +158,11 @@ class Controls:
                         else '현재 횡단을 수동 시험 모드로 바꿀까요?')
             box.setInformativeText('통제된 실내에서만 사용하세요. AI 판정은 계속 표시되며, '
                                    '판정 불가 시 수동 허가로 출발할 수 있습니다. 불충족·위험 정지 중에는 출발하지 않습니다.')
+        elif target == 'OR':
+            box.setText('다음 횡단 1회에 AI 또는 수동을 예약할까요?' if idle
+                        else '현재 횡단을 AI 또는 수동 모드로 바꿀까요?')
+            box.setInformativeText('통제된 실내에서만 사용하세요. 횡단 허가가 OFF여도 AI 충족으로 출발할 수 있습니다. '
+                                   'AI 불충족과 안전 정지가 우선합니다.')
         else:
             box.setText('AI 자동 모드로 돌아갈까요?')
             box.setInformativeText('새 AI 허가가 도착하면 로봇이 출발할 수 있습니다.')
@@ -166,7 +174,7 @@ class Controls:
         now = time.monotonic()
         if idle:
             if mode_idle(self.monitor, now) and self.monitor.session == session:
-                self.reserved = True
+                self.reserved = target
                 self.reserved_after = session
                 self.refresh(now)
             else:
@@ -235,22 +243,22 @@ class Controls:
                 self.status.setText('SSH 연결 필요' if not connected else 'MQTT · 횡단 세션 대기')
         idle = mode_idle(self.monitor, now)
         if idle:
-            mode = 'MANUAL' if self.reserved else 'AUTO'
+            mode = self.reserved or 'AUTO'
             if self.reserved:
-                self.status.setText('다음 횡단 1회 · 수동 시험 예약' +
+                self.status.setText(f'다음 횡단 1회 · {self.modes[mode].text()} 예약' +
                                     ('' if connected and self.token else ' · 로그인 필요'))
             elif connected and self.token:
                 self.status.setText('다음 횡단 · AI 자동 (기본)')
         elif self.reserved:
             # Consume even on lost authorization. Never forward a failed reservation
             # to a later crossing or issue GO as part of the mode request.
-            self.reserved = False
-            request = command(self.monitor, 'MANUAL', now)
+            target, self.reserved = self.reserved, None
+            request = command(self.monitor, target, now)
             if (request and self.monitor.session != self.reserved_after
                     and connected and self.token and not self.pending):
-                self.send_mode('MANUAL', request, now)
-            elif mode != 'MANUAL':
-                self.status.setText('수동 시험 예약 미적용 · 현재 모드 확인')
+                self.send_mode(target, request, now)
+            elif mode != target:
+                self.status.setText('모드 예약 미적용 · 현재 모드 확인')
         if self.switch:
             target, session, seq, deadline = self.switch
             if p.get('session_id') != session or now >= deadline:

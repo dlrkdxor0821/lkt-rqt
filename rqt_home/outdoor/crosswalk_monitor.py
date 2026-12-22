@@ -62,6 +62,9 @@ def describe(topic, data):
             return '세션 종료'
         stage = data.get('stage', '')
         summary = f"{NAMES.get(stage, stage)}  ·  {data.get('directive', '')}  {data.get('target_id') or ''}"
+        source = grant_source(data)
+        if source:
+            summary += ' · ' + source
         reason = str(data.get('block_reason') or '')
         return ' · '.join(str(v) for v in (summary, EVENTS.get(reason, reason), data.get('stop_id'),
                                            '통신 보류' if data.get('link_hold') else '') if v)
@@ -302,9 +305,13 @@ def mode_idle(monitor, now):
             and state.get('operation_state') == 'IDLE' and not state.get('task_id'))
 
 
+def grant_source(p):
+    return {'manual': '수동 허가', 'real': 'AI 허가'}.get(str(p.get('crossing_verdict_source')), '')
+
+
 def reported_mode(p):
     mode, seq = p.get('decision_mode'), p.get('mode_seq')
-    if mode in ('AUTO', 'MANUAL') and type(seq) is int and seq >= 0:
+    if mode in ('AUTO', 'MANUAL', 'OR') and type(seq) is int and seq >= 0:
         return mode
     return None
 
@@ -317,7 +324,7 @@ def command(monitor, button, now):
             or p.get('session_id') != monitor.session):
         return None
     session = monitor.session
-    if button in ('MANUAL', 'AUTO'):
+    if button in ('MANUAL', 'AUTO', 'OR'):
         if (p.get('stage') in ('ENTRY', 'TURN', 'PERMIT') and p.get('manual_go_enabled') is True
                 and not p.get('stop_id') and reported_mode(p) and reported_mode(p) != button):
             return dict(session_id=session, kind='SIGNAL', state='UNKNOWN', cycle_id='rqt:mode:' + button)
@@ -331,7 +338,7 @@ def command(monitor, button, now):
     entry = p.get('selected_entry_id')
     cycle = p.get('manual_cycle_id')
     if (button == 'GO' and p.get('stage') == 'PERMIT' and p.get('manual_go_enabled') is True
-            and reported_mode(p) == 'MANUAL' and p['mode_seq'] > 0
+            and reported_mode(p) in ('MANUAL', 'OR') and p['mode_seq'] > 0
             and isinstance(entry, str) and entry and isinstance(cycle, str) and 0 < len(cycle) <= 117):
         return dict(session_id=session, kind='GO', cycle_id=cycle)
     return None

@@ -272,3 +272,37 @@ def test_idle_mode_selection_is_not_a_live_switch():
     assert mode_idle(m, 4)
     assert command(m, 'MANUAL', 4) is None
     assert not mode_idle(m, 8)
+
+
+def test_or_mode_requires_distinct_ack_and_scoped_grant():
+    from crosswalk_monitor import command, reported_mode
+    m = Monitor()
+    p = dict(active=True, stage='PERMIT', session_id='or1', robot_id='LKR-T2-001',
+             selected_entry_id='A-2', manual_go_enabled=True, decision_mode='AUTO', mode_seq=0)
+    m.feed(PROGRESS, json.dumps(p), 1)
+    assert command(m, 'OR', 1) == dict(kind='SIGNAL', state='UNKNOWN',
+                                       session_id='or1', cycle_id='rqt:mode:OR')
+    assert not command(m, 'GO', 1)
+    p.update(decision_mode='OR', mode_seq=17)
+    m.feed(PROGRESS, json.dumps(p), 1)
+    assert reported_mode(p) == 'OR'
+    assert not command(m, 'GO', 1)
+    assert not command(m, 'OR', 1)
+    p['manual_cycle_id'] = 'or-17'
+    m.feed(PROGRESS, json.dumps(p), 1)
+    assert command(m, 'GO', 1)['cycle_id'] == 'or-17'
+    assert not command(m, 'GO', 3)
+    assert command(m, 'AUTO', 1)['cycle_id'] == 'rqt:mode:AUTO'
+    assert command(m, 'MANUAL', 1)['cycle_id'] == 'rqt:mode:MANUAL'
+    m.feed(PROGRESS, json.dumps(dict(p, stage='CROSS')), 1)
+    assert not command(m, 'GO', 1)
+    assert not command(m, 'AUTO', 1)
+    assert command(m, 'STOP', 1)['kind'] == 'STOP'
+
+
+def test_show_only_reported_grant_source_in_progress_history():
+    from crosswalk_monitor import describe
+    p = dict(active=True, stage='CROSS', directive='MOVE')
+    assert 'AI 허가' in describe(PROGRESS, dict(p, crossing_verdict_source='real'))
+    assert '수동 허가' in describe(PROGRESS, dict(p, crossing_verdict_source='manual'))
+    assert '허가' not in describe(PROGRESS, p)
