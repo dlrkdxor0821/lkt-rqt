@@ -18,7 +18,7 @@ from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
-    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, header_reason, side_comparison,
+    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, describe, header_reason, side_comparison,
 )
 
 INK = '#192d44'
@@ -170,6 +170,10 @@ class Crosswalk(Plugin):
         outer.addLayout(tiles)
         controls, line = card(horizontal=True)
         self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
+        self.side_test = QPushButton('측면 무시 OFF · 모의')
+        self.side_test.setCheckable(True)
+        self.side_test.setToolTip('화면 비교에서만 측면 감지를 제외합니다. 실기 보호는 유지되며 명령을 전송하지 않습니다.')
+        line.insertWidget(line.indexOf(self.controls.status) + 1, self.side_test)
         outer.addWidget(controls)
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
@@ -296,10 +300,6 @@ class Crosswalk(Plugin):
         traffic = row()
         self.side_actual = label('측면 교통 · AI 미확인', 13, MUTED, True)
         traffic.addWidget(self.side_actual)
-        self.side_test = QPushButton('화면 모의 · 측면 위험 OFF')
-        self.side_test.setCheckable(True)
-        self.side_test.setToolTip('이 화면에서만 측면 위험을 가정합니다. 센서와 로봇에는 전송하지 않습니다.')
-        traffic.addWidget(self.side_test)
         traffic.addWidget(label('실기 보호 유지 · 미전송', 12, AMBER, True))
         self.side_result = flex(label('', 12, MUTED))
         traffic.addWidget(self.side_result, 1)
@@ -431,16 +431,16 @@ class Crosswalk(Plugin):
             color = RED if lateral is True else MUTED
             self.side_actual.setStyleSheet(f'font-size:13px;font-weight:bold;color:{color};')
         self.side_actual.setToolTip(mismatch or '/crosswalk_ai/verdict · lateral_blocked')
-        simulated = self.side_test.isChecked()
-        self.side_test.setText('화면 모의 · 측면 위험 ' + ('ON' if simulated else 'OFF'))
-        show_text(self.side_result, side_comparison(verdict, simulated))
+        ignore_side = self.side_test.isChecked()
+        self.side_test.setText('측면 무시 ON · 모의' if ignore_side else '측면 무시 OFF · 모의')
+        show_text(self.side_result, side_comparison(verdict, ignore_side))
         readings = []
         for name, key in AI_FLAGS:
             detected = verdict.get(key)
             value = '감지' if detected is True else '미감지' if detected is False else '—'
             readings.append(f'{name}  {value}')
-        link = m.recent('/crosswalk/link', now, 3).get('online')
-        readings.append('AI MQTT  ' + {True:'연결', False:'끊김'}.get(link, '—'))
+        link = m.recent('/crosswalk/link', now, 3)
+        readings.append('AI MQTT · ' + describe('/crosswalk/link', link))
         show_text(self.sensor, '      │      '.join(readings))
         for stamp, topic, message, raw in reversed(list(m.events)[:m.serial - self.last_serial]):
             item = QListWidgetItem(f'{stamp}    {TOPICS[topic].split(" · ")[-1]}    {message}')

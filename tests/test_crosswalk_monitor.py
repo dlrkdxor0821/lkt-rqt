@@ -315,8 +315,10 @@ def test_side_comparison_is_local_and_keeps_other_ai_flags():
     original = ai.copy()
     off = side_comparison(ai, False)
     on = side_comparison(ai, True)
-    assert off.startswith('모의 측면 미감지')
-    assert on.startswith('모의 측면 차단')
+    assert off.startswith('모의 비교 · 측면 감지')
+    assert on.startswith('모의 비교 · 측면 제외')
+    assert '측면 미감지' in side_comparison(dict(ai, lateral_blocked=False), False)
+    assert '측면 미확인' in side_comparison(dict(ai, lateral_blocked=None), False)
     for text in (off, on):
         assert '전방 차량' in text and '정지 요청' in text and '불충족' in text
         assert '혼잡' not in text
@@ -381,3 +383,10 @@ def test_lateral_warning_uses_real_matching_ai_for_current_wait_point():
     m.feed(VERDICT, json.dumps(dict(verdict, crosswalk_entry_id='A')), 1)
     assert '측면 교통' in header_reason(m, 1)
     assert not header_reason(m, 3)
+
+
+def test_heartbeat_reports_are_independent_of_network_connectivity():
+    from crosswalk_monitor import describe
+    assert describe('/crosswalk/link', {'online': False}) == '하트비트 미수신'
+    assert describe('/crosswalk/link', {'online': True}) == '하트비트 수신'
+    assert describe('/crosswalk/link', {}) == '하트비트 미확인'

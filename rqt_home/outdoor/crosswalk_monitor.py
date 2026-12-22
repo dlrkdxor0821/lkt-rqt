@@ -41,7 +41,7 @@ TOPICS = {
     '/crosswalk/status_ack': '로봇 내부 · 완료 확인',
     '/navigation/speed_policy_state': '주행 · 안전 정지',
     '/robot/safety/estop': '주행 · 비상정지',
-    '/crosswalk/link': 'AI · MQTT 연결',
+    '/crosswalk/link': 'AI MQTT',
     CONTROL_LINK: '관제 MQTT',
 }
 PROGRESS = '/crosswalk/progress'
@@ -54,6 +54,9 @@ EVENTS = {'WAIT_AREAS_FULL': '대기점 모두 사용 불가', 'PASSAGE_BLOCKED'
 
 
 def describe(topic, data):
+    if topic == '/crosswalk/link':
+        online = data.get('online')
+        return '하트비트 수신' if online is True else '하트비트 미수신' if online is False else '하트비트 미확인'
     if topic == CONTROL_LINK:
         online = data.get('online')
         return ('연결' if online else '끊김') if isinstance(online, bool) else '형식 오류'
@@ -378,7 +381,7 @@ def header_reason(m, now):
 AI_FLAGS = (('혼잡', 'crowd_blocked'), ('전방 차량', 'front_vehicle_blocked'), ('유리', 'glass_blocked'))
 
 
-def side_comparison(verdict, simulate_blocked):
+def side_comparison(verdict, ignore_side):
     """Display only. Keep independent AI flags and aggregate verdict unchanged."""
     flags = (*AI_FLAGS, ('정지 요청', 'stop_requested'))
     others = [label for label, key in flags if verdict.get(key) is True]
@@ -386,8 +389,9 @@ def side_comparison(verdict, simulate_blocked):
         others.append('AI 불충족')
     if any(type(verdict.get(key)) is not bool for _, key in flags):
         others.append('미확인 항목 있음')
-    side = '모의 측면 차단' if simulate_blocked else '모의 측면 미감지'
-    return side + '  │  그 외 실제 AI 경고  ' + (', '.join(others) or '표시 없음')
+    lateral = verdict.get('lateral_blocked')
+    side = '감지' if lateral is True else '미감지' if lateral is False else '미확인'
+    return '모의 비교 · 측면 ' + ('제외' if ignore_side else side) + '  │  그 외 실제 AI 경고  ' + (', '.join(others) or '표시 없음')
 
 
 def grant_source(p):
