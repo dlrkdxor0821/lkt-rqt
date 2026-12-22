@@ -152,13 +152,13 @@ def test_obstacle_candidate_live_staging_excludes_inherited_values():
 
 def test_crosswalk_preset_targets_active_crossing_speed():
     crosswalk = load_preset('crosswalk-preset.yaml', inherit_default=False)
-    maximum = load_preset('max-speed-preset.yaml', inherit_default=False)
+    baseline = load_preset(DEFAULT_PRESET)
     governor = crosswalk['/navigation_safety_governor']
-    target = maximum['/navigation_safety_governor']['cruise_target_velocity']
-    assert governor['crosswalk_cruise_target_velocity'] == target
-    assert governor['crosswalk_FollowPath.vx_max'] == target
-    for key in ('cruise_target_velocity', 'max_speed', 'default_speed',
-                'uphill_speed', 'downhill_speed'):
-        assert governor[key] == maximum['/navigation_safety_governor'][key]
-    for key in ('FollowPath.vx_max', 'FollowPath.CruiseVelocityCritic.target_velocity'):
-        assert crosswalk[CONTROLLER][key] == maximum[CONTROLLER][key]
+    for key in ('crosswalk_cruise_target_velocity', 'crosswalk_FollowPath.vx_max',
+                'max_speed', 'uphill_speed', 'downhill_speed'):
+        assert governor[key] * 3.6 == pytest.approx(5.0, abs=0.001)
+    for key in ('cruise_target_velocity', 'default_speed'):
+        assert governor[key] == baseline['/navigation_safety_governor'][key]
+    assert crosswalk[CONTROLLER]['FollowPath.vx_max'] == 1.3889
+    target = 'FollowPath.CruiseVelocityCritic.target_velocity'
+    assert crosswalk[CONTROLLER][target] == baseline[CONTROLLER][target]
