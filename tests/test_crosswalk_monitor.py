@@ -306,3 +306,74 @@ def test_show_only_reported_grant_source_in_progress_history():
     assert 'AI 허가' in describe(PROGRESS, dict(p, crossing_verdict_source='real'))
     assert '수동 허가' in describe(PROGRESS, dict(p, crossing_verdict_source='manual'))
     assert '허가' not in describe(PROGRESS, p)
+
+
+def test_side_comparison_is_local_and_keeps_other_ai_flags():
+    from crosswalk_monitor import side_comparison
+    ai = dict(lateral_blocked=True, front_vehicle_blocked=True, crowd_blocked=False,
+              glass_blocked=False, stop_requested=True, verdict='불충족')
+    original = ai.copy()
+    off = side_comparison(ai, False)
+    on = side_comparison(ai, True)
+    assert off.startswith('모의 측면 미감지')
+    assert on.startswith('모의 측면 차단')
+    for text in (off, on):
+        assert '전방 차량' in text and '정지 요청' in text and '불충족' in text
+        assert '혼잡' not in text
+    assert ai == original
+    assert '미확인' in side_comparison({}, False)
+    assert '미확인' in side_comparison(dict(ai, glass_blocked='false'), True)
+
+
+def test_curb_retry_only_during_explicit_hold_with_new_token():
+    from crosswalk_monitor import command
+    m = Monitor()
+    p = dict(active=True, session_id='curb', robot_id='LKR-T2-001', stage='CROSS',
+             directive='HOLD', decision_mode='OR', mode_seq=12, manual_cycle_id='new',
+             manual_go_enabled=True, selected_entry_id='A-2', curb_regrant=True)
+    def select(**changes):
+        m.feed(PROGRESS, json.dumps(dict(p, **changes)), 1)
+        return command(m, 'GO', 1)
+    assert select() == dict(session_id='curb', kind='GO', cycle_id='new')
+    assert select(decision_mode='MANUAL')['kind'] == 'GO'
+    assert select(rqt_stop_id='rqt:1')['kind'] == 'RESUME'
+    assert not select(rqt_stop_id='external')
+    assert not select(curb_regrant=1)
+    assert not select(directive='MOVE')
+    assert not select(decision_mode='AUTO')
+    assert not select(manual_cycle_id='')
+    assert not select(stop_id='safety')
+
+
+def test_header_only_reports_relevant_current_stop_or_navigation():
+    from crosswalk_monitor import STATUS, header_reason
+    m = Monitor()
+    p = dict(session_id='active', active=True, stage='ENTRY', task_id='a', nav_phase='PLAN_FAILED')
+    m.feed(STATUS, json.dumps(dict(operation_state='WORKING', task_id='a')), 1)
+    def reason(**changes):
+        m.feed(PROGRESS, json.dumps(dict(p, **changes)), 1)
+        return header_reason(m, 1)
+    assert '경로 생성 실패' in reason()
+    assert '경로 생성 후' in reason(nav_phase='FOLLOW_FAILED')
+    assert reason(hold_cause='보행자 감지') == '보행자 감지'
+    assert '새 횡단 허가 필요' in reason(stage='CROSS', reason='Waiting for fresh grant after curb stop')
+    assert '실패' not in reason(task_id='old')
+    assert '실패' not in header_reason(m, 3)
+    m.feed(STATUS, '{"operation_state":"IDLE"}', 1)
+    assert '실패' not in reason()
+    m.feed('/navigation/speed_policy_state', '{"safety_stop":true,"safety_stop_reason":"person_proximity"}', 1)
+    assert '보행자' in reason()
+
+
+def test_lateral_warning_uses_real_matching_ai_for_current_wait_point():
+    from crosswalk_monitor import header_reason
+    m = Monitor()
+    m.feed(PROGRESS, json.dumps(dict(stage='ENTRY', session_id='s', target_id='A', active=True)), 1)
+    m.feed(PROGRESS, json.dumps(dict(stage='PERMIT', session_id='s', active=True, signal='PRESENT',
+                                     directive='HOLD', phase='WAITING')), 1)
+    verdict = dict(verdict='불충족', mode='signalized', crosswalk_phase='WAITING', lateral_blocked=True)
+    m.feed(VERDICT, json.dumps(dict(verdict, crosswalk_entry_id='B')), 1)
+    assert not header_reason(m, 1)
+    m.feed(VERDICT, json.dumps(dict(verdict, crosswalk_entry_id='A')), 1)
+    assert '측면 교통' in header_reason(m, 1)
+    assert not header_reason(m, 3)

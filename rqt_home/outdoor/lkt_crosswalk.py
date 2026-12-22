@@ -17,8 +17,8 @@ from std_msgs.msg import Bool, String
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
-    ACTIONS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
-    STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT,
+    ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
+    REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, header_reason, side_comparison,
 )
 
 INK = '#192d44'
@@ -148,7 +148,9 @@ class Crosswalk(Plugin):
         line.addWidget(label('횡단보도 BT', 20, 'white', True))
         line.addSpacing(14)
         self.robot = flex(label('', 13, '#cee0f6'))
-        line.addWidget(self.robot, 1)
+        line.addWidget(self.robot, 5)
+        self.cause = flex(label('', 13, '#ffe1a1', True))
+        line.addWidget(self.cause, 4)
         line.addWidget(label('ROS  ' + os.getenv('ROS_DOMAIN_ID', '0'), 12, '#bad2eb', True))
         self.connection = label('●   수신 대기', 13, 'white', True)
         line.addSpacing(10)
@@ -291,6 +293,17 @@ class Crosswalk(Plugin):
         split.addWidget(details)
         split.setSizes([420, 740])
         outer.addWidget(split, 1)
+        traffic = row()
+        self.side_actual = label('측면 교통 · AI 미확인', 13, MUTED, True)
+        traffic.addWidget(self.side_actual)
+        self.side_test = QPushButton('화면 모의 · 측면 위험 OFF')
+        self.side_test.setCheckable(True)
+        self.side_test.setToolTip('이 화면에서만 측면 위험을 가정합니다. 센서와 로봇에는 전송하지 않습니다.')
+        traffic.addWidget(self.side_test)
+        traffic.addWidget(label('실기 보호 유지 · 미전송', 12, AMBER, True))
+        self.side_result = flex(label('', 12, MUTED))
+        traffic.addWidget(self.side_result, 1)
+        outer.addLayout(traffic)
         self.sensor = flex(label('', 13, MUTED))
         outer.addWidget(self.sensor)
         context.add_widget(self.widget)
@@ -340,6 +353,7 @@ class Crosswalk(Plugin):
         self.connection.setText('●   상태 수신 중' if robot else '○   상태 수신 대기')
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
         show_text(self.robot, '   /   '.join(str(x) for x in info if x) or 'Outdoor')
+        show_text(self.cause, header_reason(m, now))
         stage = m.phase(now)
         progress = m.progress
         active = stage in NAMES and stage != 'DONE'
@@ -406,31 +420,22 @@ class Crosswalk(Plugin):
                 kind = 'fail'
             view.paint_state(kind)
         reason = progress.get('reason') or '횡단보도 미션을 기다리고 있습니다.'
-        reasons = {
-            'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
-            'Waiting for manual crossing grant': '수동 시험 · 횡단 허가를 기다리고 있습니다.',
-            'Waiting for AI or manual crossing grant': 'AI 또는 수동 · 허가 OFF여도 AI 충족 시 출발 가능',
-            'Manual crossing blocked by safety veto': '불충족 또는 안전 정지로 출발 보류',
-            'Crossing verdict requires HOLD': '횡단 중 AI 정지 요청 또는 판정에 따라 정지',
-            'Waiting for fresh crossing verdict': '현재 대기점의 새 AI 판정을 기다리고 있습니다.',
-            'Reached wait landmark': '대기점 도착',
-            'Face wait landmark heading': '랜드마크에 저장된 방향으로 회전 중',
-            'Approach selected wait candidate': '선택한 대기점으로 이동 중',
-            'Stopped before next wait candidate': '다음 순위 대기점으로 전환 중',
-            'Traverse approved crossing': '횡단 허가 확인 · 반대편으로 이동 중',
-            'Awaiting completion status acknowledgement': '로봇의 완료 상태 발행 확인 대기',
-            'Exit and published completion confirmed': '반대편 도착 및 완료 상태 발행 확인',
-            'No accessible crosswalk wait candidate': '진입 가능한 대기점 없음',
-            'Insufficient remaining walk time': '보행신호 잔여 시간 부족',
-            'Active protective stop': '보호 정지 중',
-        }
         if stage in ('STALE', 'INACTIVE'):
             reason = '마지막 수신 상태 · ' + str(reason)
-        show_text(self.reason, reasons.get(str(reason), reason))
-        flags = [('혼잡', 'crowd_blocked'), ('전방 차량', 'front_vehicle_blocked'),
-                 ('측면 장애물', 'lateral_blocked'), ('유리', 'glass_blocked')]
+        show_text(self.reason, REASONS.get(str(reason), reason))
+        lateral = verdict.get('lateral_blocked')
+        status = '감지' if lateral is True else '미감지' if lateral is False else '미확인'
+        self.side_actual.setText('측면 교통 · 실제 AI ' + status)
+        if self.side_actual.property('detected') != (lateral is True):
+            self.side_actual.setProperty('detected', lateral is True)
+            color = RED if lateral is True else MUTED
+            self.side_actual.setStyleSheet(f'font-size:13px;font-weight:bold;color:{color};')
+        self.side_actual.setToolTip(mismatch or '/crosswalk_ai/verdict · lateral_blocked')
+        simulated = self.side_test.isChecked()
+        self.side_test.setText('화면 모의 · 측면 위험 ' + ('ON' if simulated else 'OFF'))
+        show_text(self.side_result, side_comparison(verdict, simulated))
         readings = []
-        for name, key in flags:
+        for name, key in AI_FLAGS:
             detected = verdict.get(key)
             value = '감지' if detected is True else '미감지' if detected is False else '—'
             readings.append(f'{name}  {value}')

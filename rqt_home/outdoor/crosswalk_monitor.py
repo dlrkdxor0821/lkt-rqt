@@ -305,6 +305,83 @@ def mode_idle(monitor, now):
             and state.get('operation_state') == 'IDLE' and not state.get('task_id'))
 
 
+REASONS = {
+    'Waiting for /crosswalk_ai/verdict': 'AI 횡단 판정 수신 대기',
+    'Waiting for curb traffic clearance': '진입 전 측면 위험 · 정차 및 안전 확인 대기',
+    'Waiting for fresh grant after curb stop': '위험 해소 · 새 횡단 허가 필요',
+    'Waiting for manual crossing grant': '수동 시험 · 횡단 허가를 기다리고 있습니다.',
+    'Waiting for AI or manual crossing grant': 'AI 또는 수동 · 허가 OFF여도 AI 충족 시 출발 가능',
+    'Manual crossing blocked by safety veto': '불충족 또는 안전 정지로 출발 보류',
+    'Crossing verdict requires HOLD': '횡단 중 AI 정지 요청 또는 판정에 따라 정지',
+    'Waiting for fresh crossing verdict': '현재 대기점의 새 AI 판정을 기다리고 있습니다.',
+    'Reached wait landmark': '대기점 도착',
+    'Face wait landmark heading': '랜드마크에 저장된 방향으로 회전 중',
+    'Approach selected wait candidate': '선택한 대기점으로 이동 중',
+    'Stopped before next wait candidate': '다음 순위 대기점으로 전환 중',
+    'Traverse approved crossing': '횡단 허가 확인 · 반대편으로 이동 중',
+    'Awaiting completion status acknowledgement': '로봇의 완료 상태 발행 확인 대기',
+    'Exit and published completion confirmed': '반대편 도착 및 완료 상태 발행 확인',
+    'No accessible crosswalk wait candidate': '진입 가능한 대기점 없음',
+    'Insufficient remaining walk time': '보행신호 잔여 시간 부족',
+    'Active protective stop': '보호 정지 중',
+}
+
+NAV_PHASES = {'PLANNING': '경로 생성 중', 'PLAN_FAILED': '경로 생성 실패',
+              'FOLLOWING': '경로 추종 중', 'FOLLOW_FAILED': '경로 생성 후 제어기 추종 실패'}
+
+
+def header_reason(m, now):
+    robot = m.recent(STATUS, now, 3)
+    safety = m.recent(SAFETY, now)
+    if m.recent('/robot/safety/estop', now).get('active'):
+        return '비상정지'
+    if safety.get('safety_stop'):
+        why = str(safety.get('safety_stop_reason') or '')
+        return '보행자 근접 정지' if 'person' in why else '안전 정지 · ' + (why or '사유 미확인')
+    if robot.get('human_blocked'):
+        return '보행자 감지'
+    state = robot.get('operation_state')
+    if state == 'IDLE':
+        return '미션 대기'
+    p = m.recent(PROGRESS, now, 1.5)
+    if not p.get('active') or (robot.get('task_id') and p.get('task_id') != robot['task_id']):
+        return '일시 정지' if state == 'PAUSED' else ''
+    if p.get('hold_cause'):
+        return str(p['hold_cause'])
+    if p.get('rqt_stop_id'):
+        return '수동 정지'
+    reason = str(p.get('reason') or '')
+    if reason in ('Waiting for curb traffic clearance', 'Waiting for fresh grant after curb stop'):
+        return REASONS[reason]
+    verdict = m.recent(VERDICT, now, 1.5)
+    if not m.verdict_context(now) and p.get('directive') == 'HOLD':
+        if verdict.get('lateral_blocked') is True:
+            return '측면 교통 위험 감지'
+        if verdict.get('verdict') == '불충족':
+            return 'AI 불충족 · ' + str(verdict.get('reason') or '허가 대기')
+    block = str(p.get('block_reason') or '')
+    if block:
+        return EVENTS.get(block, block)
+    if state == 'PAUSED':
+        return '일시 정지'
+    return NAV_PHASES.get(str(p.get('nav_phase')), REASONS.get(reason, reason))
+
+
+AI_FLAGS = (('혼잡', 'crowd_blocked'), ('전방 차량', 'front_vehicle_blocked'), ('유리', 'glass_blocked'))
+
+
+def side_comparison(verdict, simulate_blocked):
+    """Display only. Keep independent AI flags and aggregate verdict unchanged."""
+    flags = (*AI_FLAGS, ('정지 요청', 'stop_requested'))
+    others = [label for label, key in flags if verdict.get(key) is True]
+    if verdict.get('verdict') == '불충족':
+        others.append('AI 불충족')
+    if any(type(verdict.get(key)) is not bool for _, key in flags):
+        others.append('미확인 항목 있음')
+    side = '모의 측면 차단' if simulate_blocked else '모의 측면 미감지'
+    return side + '  │  그 외 실제 AI 경고  ' + (', '.join(others) or '표시 없음')
+
+
 def grant_source(p):
     return {'manual': '수동 허가', 'real': 'AI 허가'}.get(str(p.get('crossing_verdict_source')), '')
 
@@ -337,7 +414,9 @@ def command(monitor, button, now):
             return dict(session_id=session, kind='RESUME', stop_id=stop)
     entry = p.get('selected_entry_id')
     cycle = p.get('manual_cycle_id')
-    if (button == 'GO' and p.get('stage') == 'PERMIT' and p.get('manual_go_enabled') is True
+    retry = (p.get('stage') == 'CROSS' and p.get('directive') == 'HOLD'
+             and p.get('curb_regrant') is True and not p.get('rqt_stop_id') and not p.get('stop_id'))
+    if (button == 'GO' and (p.get('stage') == 'PERMIT' or retry) and p.get('manual_go_enabled') is True
             and reported_mode(p) in ('MANUAL', 'OR') and p['mode_seq'] > 0
             and isinstance(entry, str) and entry and isinstance(cycle, str) and 0 < len(cycle) <= 117):
         return dict(session_id=session, kind='GO', cycle_id=cycle)

@@ -77,6 +77,7 @@ class Controls:
         row.addWidget(status, 1)
         self.revoke = self.switch = None
         self.sent_cycle = ''
+        self.kind = None
         self.reserved = None
         self.reserved_after = None
         self.modes = {}
@@ -203,7 +204,8 @@ class Controls:
         elif checked:
             self.stop = command(self.monitor, 'STOP', now)
         else:
-            self.stop = command(self.monitor, 'GO', now)
+            resume = command(self.monitor, 'GO', now)
+            self.stop = resume if resume and resume['kind'] == 'RESUME' else None
         self.due = 0
         self.refresh(now)
 
@@ -267,9 +269,14 @@ class Controls:
             elif type(seq) is int and p.get('mode_seq') == seq and mode == target:
                 self.switch = None
                 self.status.setText('로봇 적용 · ' + self.modes[target].text())
-        grant = command(self.monitor, 'GO', now) if phase == 'PERMIT' else None
+        grant = command(self.monitor, 'GO', now)
+        if grant and (grant['kind'] != 'GO' or self.stop):
+            grant = None
         if self.go != grant:
             self.go = None
+        if (live and connected and self.token and not self.go and self.kind == 'GO'
+                and phase == 'CROSS'):
+            self.status.setText('새 횡단 허가 필요' if grant else '횡단 보류' if p.get('directive') == 'HOLD' else '횡단 진행 중')
         if self.revoke != grant:
             self.revoke = None
         if self.revoke and not self.pending:
