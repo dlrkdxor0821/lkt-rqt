@@ -8,7 +8,7 @@ from python_qt_binding.QtCore import QSize, Qt, QTimer
 from python_qt_binding.QtGui import QColor, QFont
 from python_qt_binding.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterType
@@ -195,11 +195,14 @@ class Crosswalk(Plugin):
         outer.addLayout(tiles)
         controls, line = card(horizontal=True)
         self.controls = Controls(self, line, flex(label('MQTT · 횡단 세션 대기', 13, MUTED)))
-        self.side_test = QPushButton('측면 무시 OFF · 모의')
+        self.side_test = QPushButton('측면 무시 OFF')
         self.side_session = None
         self.side_test.setCheckable(True)
-        self.side_test.toggled.connect(self.track_comparison)
-        self.side_test.setToolTip('화면 비교에서만 측면 감지를 제외합니다. 실기 보호는 유지되며 명령을 전송하지 않습니다.')
+        self.side_test.toggled.connect(self.toggle_lateral)
+        self.side_test.setToolTip(
+            '실기 적용: AI 횡단 판정(측면 포함)을 미적용하고 출발·주행합니다.\n'
+            '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 버튼 · 비상정지는 유지됩니다.\n'
+            '1초 하트비트 방식이라 rqt가 꺼지면 1.5초 안에 보호가 복귀합니다. 통제된 시험장 전용.')
         line.insertWidget(line.indexOf(self.controls.status) + 1, self.side_test)
         outer.addWidget(controls)
         missions, line = card(horizontal=True)
@@ -501,11 +504,19 @@ class Crosswalk(Plugin):
         report = guard_report(m, now)
         mode = {None: '실기 상태 미확인', True: '실기 AI 판정 미적용', False: '실기 측면 무시 OFF'}
         show_text(self.side_mode, mode[report], RED if report else AMBER)
-        if self.side_test.isChecked() and (not active or self.side_session != m.session):
-            self.side_test.setChecked(False)
-        ignore_side = self.side_test.isChecked()
-        self.side_test.setText('측면 무시 ON · 모의' if ignore_side else '측면 무시 OFF · 모의')
-        show_text(self.side_result, side_comparison(verdict, ignore_side))
+        checked = self.side_test.isChecked()
+        if checked and active and self.side_session != m.session:
+            self.side_session = m.session  # armed at idle or across sessions: adopt the new crossing
+        applied = report is True
+        if applied:
+            self.side_test.setText('측면 무시 ON · 적용 중')
+        elif checked and active:
+            self.side_test.setText('측면 무시 전송 중')
+        elif checked:
+            self.side_test.setText('측면 무시 ON · 미션 대기')
+        else:
+            self.side_test.setText('측면 무시 OFF')
+        show_text(self.side_result, side_comparison(verdict, applied))
         readings = [policy_readout(safety)]
         for name, key in AI_FLAGS:
             detected = verdict.get(key)
@@ -561,8 +572,25 @@ class Crosswalk(Plugin):
         prefix = f'{stamp} KST  ·  ' if stamp else '최근 수신  '
         return f'{prefix}{now - sample[0]:.1f}초 전'
 
-    def track_comparison(self, checked):
+    def toggle_lateral(self, checked):
+        if checked:
+            box = QMessageBox(self.widget)
+            box.setWindowTitle('측면 무시 · 실기 적용')
+            box.setIcon(QMessageBox.Warning)
+            box.setText('실기에서 AI 횡단 판정(측면 포함)을 무시하고 출발·주행합니다.')
+            box.setInformativeText('사람 근접 정지, 경로 장애물 정지, Nav2 회피, 횡단 정지 버튼, 비상정지는 유지됩니다.\n'
+                                   '미션이 없을 때 켜두면 다음 미션 시작 시 자동 적용됩니다. 끌 때까지 모든 횡단에 적용됩니다.\n'
+                                   '통제된 시험장에서 감시하며 사용하세요. rqt가 꺼지면 1.5초 안에 보호가 복귀합니다.')
+            accept = box.addButton('적용', QMessageBox.AcceptRole)
+            box.setDefaultButton(box.addButton('취소', QMessageBox.RejectRole))
+            box.exec_()
+            if box.clickedButton() != accept:
+                self.side_test.blockSignals(True)
+                self.side_test.setChecked(False)
+                self.side_test.blockSignals(False)
+                return
         self.side_session = self.monitor.session if checked else None
+        self.controls.set_lateral(checked)
 
     def filter_history(self, trials_only):
         for index in range(self.history.count()):

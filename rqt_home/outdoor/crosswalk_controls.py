@@ -77,6 +77,10 @@ class Controls:
         row.addWidget(status, 1)
         self.revoke = self.switch = None
         self.sent_cycle = ''
+        self.lateral_want = False
+        self.lateral_off_pending = False
+        self.lateral_due = 0
+        self.lateral_pending = None
         self.kind = None
         self.reserved = None
         self.reserved_after = None
@@ -188,6 +192,12 @@ class Controls:
             return
         self.send_mode(target, request, now)
         self.refresh(now)
+
+    def set_lateral(self, on):
+        # A deadman lease: the robot reverts within its TTL once heartbeats stop.
+        self.lateral_off_pending = self.lateral_want and not on
+        self.lateral_want = bool(on)
+        self.lateral_due = 0
 
     def send_mode(self, target, request, now):
         self.switch = (target, request['session_id'], None, now + 5)
@@ -311,6 +321,20 @@ class Controls:
             b.setChecked(bool(on or applied))
             b.setEnabled(bool(connected and self.token and enabled and
                               (kind == 'GO' or not self.stop or held)))
+        # Heartbeats ride a separate in-flight slot so they never disable the
+        # interactive buttons (mode/GO/STOP/missions gate on self.pending).
+        if self.lateral_pending and self.lateral_pending.done():
+            try:
+                self.lateral_pending.result()
+            except Exception:
+                self.lateral_due = now + 2.0  # transient broker/auth error; retry quietly
+            self.lateral_pending = None
+        if self.lateral_want or self.lateral_off_pending:
+            lateral = command(self.monitor, 'LATERAL_ON' if self.lateral_want else 'LATERAL_OFF', now)
+            if lateral and connected and self.token and not self.lateral_pending and now >= self.lateral_due:
+                self.lateral_due = now + 1.0
+                self.lateral_off_pending = False
+                self.lateral_pending = self.pool.submit(post, lateral, self.token)
         payload = self.stop or (None if held else self.go)
         if payload and self.token and not self.pending and now >= self.due:
             self.send(payload)

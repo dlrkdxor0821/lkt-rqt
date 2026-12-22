@@ -315,8 +315,8 @@ def test_side_comparison_is_local_and_keeps_other_ai_flags():
     original = ai.copy()
     off = side_comparison(ai, False)
     on = side_comparison(ai, True)
-    assert off.startswith('모의 비교 · 측면 감지')
-    assert on.startswith('모의 비교 · 측면 제외')
+    assert off.startswith('측면 감지')
+    assert on.startswith('AI 판정 무시 중 · 측면 감지')
     assert '측면 미감지' in side_comparison(dict(ai, lateral_blocked=False), False)
     assert '측면 미확인' in side_comparison(dict(ai, lateral_blocked=None), False)
     for text in (off, on):
@@ -508,3 +508,28 @@ def test_governor_readout_uses_real_flags_not_proximity_or_lidar_hold():
     assert policy_readout(dict(policies={'person_proximity': True, 'obstacle': False},
                                lidar_hold_active=True)) == '사람 정지 ON · 장애물 정책 OFF'
     assert policy_readout(dict(policies=None)) == policy_readout({})
+
+
+def test_lateral_ignore_command_is_scoped_and_heartbeat_messages_render():
+    from crosswalk_monitor import command, describe
+    m = Monitor()
+    d = dict(active=True, session_id='s', robot_id='LKR-T2-001', stage='PERMIT',
+             manual_go_enabled=False)
+    def select(kind='LATERAL_ON', now=1):
+        m.feed(PROGRESS, json.dumps(d), 1)
+        return command(m, kind, now)
+    assert not select()  # mock_test disabled
+    d['manual_go_enabled'] = True
+    assert select() == dict(session_id='s', kind='SIGNAL', state='UNKNOWN',
+                            cycle_id='rqt:lateral:on')
+    assert select('LATERAL_OFF')['cycle_id'] == 'rqt:lateral:off'
+    assert not select(now=3)  # stale progress
+    d['stage'] = 'EXIT_DONE'
+    assert not select()  # ignore is meaningless after the exit
+    d['stage'] = 'CROSS'
+    assert select()['cycle_id'] == 'rqt:lateral:on'
+    d['robot_id'] = 'another'
+    assert not select()
+    on = dict(kind='SIGNAL', state='UNKNOWN', cycle_id='rqt:lateral:on')
+    assert describe('/crosswalk/ai_input', on) == '측면 무시 ON 요청'
+    assert describe('/crosswalk/ai_input', dict(on, cycle_id='rqt:lateral:off')) == '측면 무시 OFF 요청'

@@ -89,6 +89,8 @@ def describe(topic, data):
                 if data.get('safety_stop') else '안전 정지 없음')
     if topic == '/crosswalk/ai_input':
         cycle = str(data.get('cycle_id', ''))
+        if data.get('kind') == 'SIGNAL' and cycle.startswith('rqt:lateral:'):
+            return '측면 무시 ' + ('ON' if cycle.endswith(':on') else 'OFF') + ' 요청'
         if data.get('kind') == 'SIGNAL' and cycle.startswith('rqt:mode:'):
             return '판단 모드 요청 · ' + cycle.split(':')[-1]
         if data.get('kind') == 'SIGNAL' and cycle.startswith('rqt:revoke:'):
@@ -470,7 +472,7 @@ AI_FLAGS = (('혼잡', 'crowd_blocked'), ('전방 차량', 'front_vehicle_blocke
 
 
 def side_comparison(verdict, ignore_side):
-    """Display only. Keep independent AI flags and aggregate verdict unchanged."""
+    """Summarize the live verdict next to the applied lateral-ignore state."""
     flags = (*AI_FLAGS, ('정지 요청', 'stop_requested'))
     others = [label for label, key in flags if verdict.get(key) is True]
     if verdict.get('verdict') == '불충족':
@@ -479,7 +481,8 @@ def side_comparison(verdict, ignore_side):
         others.append('미확인 항목 있음')
     lateral = verdict.get('lateral_blocked')
     side = '감지' if lateral is True else '미감지' if lateral is False else '미확인'
-    return '모의 비교 · 측면 ' + ('제외' if ignore_side else side) + '  │  그 외 실제 AI 경고  ' + (', '.join(others) or '표시 없음')
+    return ('AI 판정 무시 중 · 측면 ' + side if ignore_side else '측면 ' + side) + \
+        '  │  실제 AI 경고  ' + (', '.join(others) or '표시 없음')
 
 
 def grant_source(p):
@@ -501,6 +504,12 @@ def command(monitor, button, now):
             or p.get('session_id') != monitor.session):
         return None
     session = monitor.session
+    if button in ('LATERAL_ON', 'LATERAL_OFF'):
+        if (p.get('manual_go_enabled') is True
+                and p.get('stage') in ('ENTRY', 'TURN', 'PERMIT', 'CROSS')):
+            return dict(session_id=session, kind='SIGNAL', state='UNKNOWN',
+                        cycle_id='rqt:lateral:' + ('on' if button == 'LATERAL_ON' else 'off'))
+        return None
     if button in ('MANUAL', 'AUTO', 'OR'):
         if (p.get('stage') in ('ENTRY', 'TURN', 'PERMIT') and p.get('manual_go_enabled') is True
                 and not p.get('stop_id') and reported_mode(p) and reported_mode(p) != button):
