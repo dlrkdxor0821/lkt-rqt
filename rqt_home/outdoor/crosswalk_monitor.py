@@ -293,6 +293,15 @@ class Monitor:
         return d.get('stage', 'IDLE')
 
 
+def mode_idle(monitor, now):
+    phase = monitor.phase(now)
+    if phase in ('IDLE', 'INACTIVE', 'DONE'):
+        return True
+    state = monitor.recent(STATUS, now, 3)
+    return (phase in ('STALE', 'FAILED', 'INVALID') and state.get('robot_id') == 'LKR-T2-001'
+            and state.get('operation_state') == 'IDLE' and not state.get('task_id'))
+
+
 def reported_mode(p):
     mode, seq = p.get('decision_mode'), p.get('mode_seq')
     if mode in ('AUTO', 'MANUAL') and type(seq) is int and seq >= 0:

@@ -257,3 +257,18 @@ def test_unverified_or_expired_manual_cycle_does_not_grant():
                     dict(active=False), dict(manual_go_enabled=False), dict(decision_mode='AUTO')):
         m.feed(PROGRESS, json.dumps(dict(p, **changes)), 1)
         assert not command(m, 'GO', 1)
+
+
+def test_idle_mode_selection_is_not_a_live_switch():
+    from crosswalk_monitor import command, mode_idle, STATUS
+    m = Monitor()
+    assert mode_idle(m, 1)
+    assert command(m, 'MANUAL', 1) is None
+    for stage in ('ENTRY', 'TURN', 'PERMIT', 'CROSS', 'EXIT_DONE'):
+        progress(m, stage, 2)
+        assert not mode_idle(m, 2)
+    assert not mode_idle(m, 4)
+    m.feed(STATUS, json.dumps(dict(robot_id='LKR-T2-001', operation_state='IDLE')), 4)
+    assert mode_idle(m, 4)
+    assert command(m, 'MANUAL', 4) is None
+    assert not mode_idle(m, 8)
