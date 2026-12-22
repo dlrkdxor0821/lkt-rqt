@@ -85,3 +85,45 @@ def test_expired():
     tasks, _ = session(response({}, 401))
     with pytest.raises(PermissionError):
         tasks.listing()
+
+
+RUN = dict(id='active-run', task_id=TASK['id'], task_name=TASK['name'], status='running')
+CONFIRMED = dict(success=True, confirmed=True, run_id='active-run', task_id=TASK['id'])
+
+
+@pytest.mark.parametrize('status', ['running', 'pending', 'paused'])
+def test_cancel_resolves_active_run_and_requires_confirmation(status):
+    tasks, request = session(response(dict(RUN, status=status)), response(preview()),
+                             response(CONFIRMED))
+    run = tasks.lookup_run('active-run')
+    assert tasks.cancel(run, lambda: 'active-run') == 'active-run'
+    assert [c.args for c in request.call_args_list] == [
+        ('GET', '/api/v1/tasks/runs/active-run'),
+        ('GET', '/api/v1/tasks/92b30229/preview-publish'),
+        ('POST', '/api/v1/tasks/92b30229/cancel?run_id=active-run')]
+
+
+@pytest.mark.parametrize('change', [dict(id='other'), dict(task_id='../wrong'),
+                                    dict(status='completed'), dict(status='stopped')])
+def test_invalid_or_finished_run_does_not_cancel(change):
+    tasks, request = session(response(dict(RUN, **change)))
+    with pytest.raises(ValueError):
+        tasks.lookup_run('active-run')
+    assert request.call_count == 1
+
+
+@pytest.mark.parametrize('changed', ['', 'another-run'])
+def test_cancel_refuses_changed_live_target(changed):
+    tasks, request = session(response(preview()))
+    with pytest.raises(ValueError):
+        tasks.cancel(RUN, lambda: changed)
+    assert all(c.args[0] != 'POST' for c in request.call_args_list)
+
+
+@pytest.mark.parametrize('reply', [response(dict(CONFIRMED, run_id='other')),
+                                   response(dict(CONFIRMED, confirmed=False)), TimeoutError()])
+def test_unconfirmed_cancel_is_not_retried(reply):
+    tasks, request = session(response(preview()), reply)
+    with pytest.raises(RuntimeError, match='미확인'):
+        tasks.cancel(RUN, lambda: 'active-run')
+    assert sum(c.args[0] == 'POST' for c in request.call_args_list) == 1

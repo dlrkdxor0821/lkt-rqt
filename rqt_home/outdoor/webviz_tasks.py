@@ -16,6 +16,9 @@ class Tasks:
         api = self.connection('localhost')
         try:
             api.request(method, '/api/v1/tasks' + path, headers=self.headers)
+            if '/cancel?' in path:
+                # The server waits for the robot acknowledgement after MQTT retries.
+                api.sock.settimeout(12)
             response = api.getresponse()
             data = json.loads(response.read(4 * 1024 * 1024))
             if not isinstance(data, dict):
@@ -61,3 +64,30 @@ class Tasks:
         except (HTTPException, OSError, json.JSONDecodeError):
             pass
         raise RuntimeError('실행 응답 미확인 · 재전송 전 Web Viz 실행 이력을 확인하세요')
+
+    def lookup_run(self, rid):
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', rid):
+            raise ValueError('실행 ID 오류')
+        run = self.request('GET', '/runs/' + rid)
+        tid = run.get('task_id')
+        if (run.get('id') != rid or not isinstance(tid, str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', tid)
+                or run.get('status') not in ('running', 'pending', 'paused')):
+            raise ValueError('실행 중인 Web Viz 작업을 확인할 수 없습니다')
+        return run
+
+    def cancel(self, run, live_id):
+        rid, tid = run['id'], run['task_id']
+        self.preview({'id': tid})  # Validate the robot and broker route before a global CANCEL.
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', rid) or live_id() != rid:
+            raise ValueError('로봇 작업 변경 또는 상태 수신 지연 · 전송하지 않음')
+        try:
+            reply = self.request('POST', f'/{tid}/cancel?run_id={rid}')
+            if (reply.get('success') is True and reply.get('confirmed') is True
+                    and reply.get('task_id') == tid and reply.get('run_id') == rid):
+                return rid
+        except PermissionError:
+            raise
+        except (HTTPException, OSError, json.JSONDecodeError):
+            pass
+        raise RuntimeError('취소 응답 미확인 · Web Viz와 로봇 상태를 확인하세요')
