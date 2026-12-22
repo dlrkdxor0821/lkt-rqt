@@ -356,6 +356,10 @@ def test_header_only_reports_relevant_current_stop_or_navigation():
     assert '경로 생성 실패' in reason()
     assert '경로 생성 후' in reason(nav_phase='FOLLOW_FAILED')
     assert reason(hold_cause='보행자 감지') == '보행자 감지'
+    m.feed('/navigation/speed_policy_state', '{"safety_stop":true,"safety_stop_reason":"normal_route_proof_pending"}', 1)
+    assert reason(hold_cause='측면 교통 차단') == '측면 교통 차단'
+    assert '측면' not in reason(hold_cause='측면 교통 차단', task_id='old')
+    m.feed('/navigation/speed_policy_state', '{"safety_stop":false}', 1)
     assert '새 횡단 허가 필요' in reason(stage='CROSS', reason='Waiting for fresh grant after curb stop')
     assert '실패' not in reason(task_id='old')
     assert '실패' not in header_reason(m, 3)
