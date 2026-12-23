@@ -101,8 +101,15 @@ class RouteView(QFrame):
         self.apply.setEnabled(bool(route and data and data[2]))
         allowed = bool(self.on_select_exit and exit_request(self.monitor, route, now))
         self.select_exit.setEnabled(allowed)
-        self.select_exit.setToolTip('이동·회전을 중단하고 현재 대기구역과 방향을 확인합니다.' if allowed else
-                                   '대기점 이동·정렬 중에만 사용합니다. 위치와 출구 매칭, 시험 설정이 필요합니다.')
+        waiting = self.monitor.phase(now) == 'PERMIT'
+        self.select_exit.setText('출구 변경…' if waiting else '현재 위치에서 대기…')
+        if waiting:
+            tip = ('현재 위치를 유지하고 출구만 변경합니다. 새 승인이 필요합니다.' if allowed else
+                   '확정된 출구와 다른 순위를 선택하세요. 위치·정렬·정지 상태 및 출구 확인이 필요합니다.')
+        else:
+            tip = ('이동·회전을 중단하고 현재 대기구역과 방향을 확인합니다.' if allowed else
+                   '대기점 이동·정렬 중 위치와 출구 매칭, 시험 설정이 필요합니다.')
+        self.select_exit.setToolTip(tip)
         if not self.apply.isEnabled():
             self.hide()
             self.apply.setToolTip('현재 지도 위치 수신 대기' if route else '활성 횡단 미션에서 대기점을 선택하세요.')

@@ -101,11 +101,25 @@ def test_wait_here_emits_selected_rank_only_when_live(monkeypatch):
     assert view.select_exit.isEnabled()
     view.select_exit.click()
     assert [r.rank for r in sent] == [7]
-    # The control is not available once PERMIT is active.
+    # Before the turn is confirmed, a PERMIT report alone is insufficient.
     old = m.progress.copy()
     m.feed(PROGRESS, json.dumps(dict(old, stage='PERMIT')), time.monotonic())
     view.refresh(time.monotonic())
     assert not view.select_exit.isEnabled()
+    plan = m.recent('/crosswalk/request', time.monotonic())
+    plan['motion'] = dict(state='TURNED', turn_candidate_id='A1')
+    m.feed('/crosswalk/request', json.dumps(plan), time.monotonic())
+    m.feed(PROGRESS, json.dumps(dict(old, stage='PERMIT', exit_wait_id='A1',
+                                   directive='HOLD', wait_here_requested=True)), time.monotonic())
+    view.refresh(time.monotonic())
+    assert view.select_exit.isEnabled() and '출구 변경' in view.select_exit.text()
+    msg = exit_request(m, view.choice.currentData(), time.monotonic())
+    assert msg['previous_exit_wait_id'] == msg['wait_id'] == 'A1'
+    assert msg['exit_wait_id'] == 'A2' and msg['exit_id'] == 'B2'
+    view.choice.setCurrentIndex(1)
+    view.refresh(time.monotonic())
+    assert not view.select_exit.isEnabled()
+    view.choice.setCurrentIndex(2)
     m.feed(PROGRESS, json.dumps(old), time.monotonic())
     # No pose (status cleared) disables the request.
     m.feed(STATUS, '{}', time.monotonic())

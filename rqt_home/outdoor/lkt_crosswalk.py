@@ -502,10 +502,15 @@ class Crosswalk(Plugin):
         if not request:
             return
         box = QMessageBox(self.widget)
-        box.setWindowTitle('현재 위치에서 대기')
         box.setTextFormat(Qt.PlainText)
-        box.setText(f"지금 정지하고 {route.rank}순위에 대응하는 출구 {route.exit}를 선택할까요?")
-        box.setInformativeText('기존 이동·회전을 중단합니다. 현재 대기구역과 방향이 확인되면 실제 AI의 새 신호를 기다립니다. 확인되지 않으면 정지 상태를 유지합니다.')
+        if request['stage'] == 'PERMIT':
+            box.setWindowTitle('신호 대기 중 출구 변경')
+            box.setText(f"{route.rank}순위에 대응하는 출구 {route.exit}로 변경할까요?")
+            box.setInformativeText('현재 대기점은 유지합니다. 변경이 수락되면 이전 허가는 취소되고 실제 AI의 새 승인을 기다립니다. 횡단이 시작되면 변경할 수 없습니다.')
+        else:
+            box.setWindowTitle('현재 위치에서 대기')
+            box.setText(f"지금 정지하고 {route.rank}순위에 대응하는 출구 {route.exit}를 선택할까요?")
+            box.setInformativeText('기존 이동·회전을 중단합니다. 현재 대기구역과 방향이 확인되면 실제 AI의 새 신호를 기다립니다. 확인되지 않으면 정지 상태를 유지합니다.')
         accept = box.addButton('적용', QMessageBox.AcceptRole)
         box.setDefaultButton(box.addButton('취소', QMessageBox.RejectRole))
         box.exec_()
@@ -696,6 +701,8 @@ class Crosswalk(Plugin):
             reason = '마지막 수신 상태 · ' + str(reason)
         if reason == 'Verifying current wait pose':
             reason = '정지 및 대기구역·방향 확인 중 · 현재 위치에서 이동·회전하지 않습니다.'
+        elif reason == 'Waiting for executor exit confirmation':
+            reason = '실행기가 현재 대기점과 새 출구를 확인하고 있습니다.'
         elif reason == 'Waiting for onboard crossing approval':
             reason = '실제 AI 승인 대기 · 가상 신호는 출발에 사용하지 않습니다.'
         show_text(self.reason, REASONS.get(str(reason), reason))
