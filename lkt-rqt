@@ -121,10 +121,14 @@ if [ "$SET/$PRESET" = outdoor/crosswalk ]; then
   ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=4 \
     -o ExitOnForwardFailure=yes -L "$tunnel/api:127.0.0.1:8888" jetson@100.67.230.85 &
   tunnel_pid=$!
+  python3 "$REPO/rqt_home/outdoor/preview_bridge.py" "$tunnel/preview" &
+  preview_pid=$!
   close_crosswalk(){
+    kill "$preview_pid" 2>/dev/null || true
+    wait "$preview_pid" 2>/dev/null || true
     kill "$tunnel_pid" 2>/dev/null || true
     wait "$tunnel_pid" 2>/dev/null || true
-    rm -f "$tunnel/api"
+    rm -f "$tunnel/api" "$tunnel/preview"
     rmdir "$tunnel"
     if declare -F cleanup >/dev/null; then cleanup; fi
   }
@@ -132,7 +136,7 @@ if [ "$SET/$PRESET" = outdoor/crosswalk ]; then
   # No credentials in Docker arguments, environment, or the bind mount.
   python3 "$REPO/rqt_home/outdoor/webviz_renew.py" |
   docker exec -i -e DISPLAY="${DISPLAY:-:0}" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-}" \
-    -e CROSSWALK_AUTOLOGIN=1 -e CROSSWALK_SOCKET="/root/rqt/${tunnel##*/}/api" \
+    -e CROSSWALK_PREVIEW="/root/rqt/${tunnel##*/}/preview" -e CROSSWALK_AUTOLOGIN=1 -e CROSSWALK_SOCKET="/root/rqt/${tunnel##*/}/api" \
     lkt-rqt /root/rqt/launch.sh /root/rqt/outdoor/crosswalk
   exit "${PIPESTATUS[1]}"
 fi
