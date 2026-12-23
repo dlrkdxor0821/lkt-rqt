@@ -36,9 +36,9 @@ class MissionBar:
         self.start.clicked.connect(self.preview)
         layout.addWidget(self.choice, 3)
         layout.addWidget(self.reload)
-        layout.addWidget(status, 4)
         layout.addWidget(self.start)
         layout.addWidget(self.cancel)
+        layout.addWidget(status, 2)
         self.refresh()
 
     def message(self, text):

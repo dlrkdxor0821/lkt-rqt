@@ -21,6 +21,7 @@ from std_msgs.msg import Bool, String
 import crosswalk_virtual
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
+from crosswalk_route_view import RouteView
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
@@ -300,7 +301,9 @@ class Crosswalk(Plugin):
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
         self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
+        self.routes = RouteView(self.monitor, line)
         outer.addWidget(missions)
+        outer.addWidget(self.routes)
         self.virtual.toggled.connect(self.toggle_preview)
         diagnostics = row()
         self.diagnostics = [flex(label('', 12, MUTED, True)) for _ in range(3)]
@@ -562,6 +565,7 @@ class Crosswalk(Plugin):
                                 if available else '실제 AI 발행 중이거나 전송 상태를 확인하세요.')
         controls.refresh(now)
         self.missions.refresh()
+        self.routes.refresh(now)
         if self.virtual.isChecked():
             if self.verdict_publishers > 1:
                 self.virtual.setChecked(False)

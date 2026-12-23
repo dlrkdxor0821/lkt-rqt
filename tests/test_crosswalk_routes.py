@@ -1,0 +1,90 @@
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rqt_home' / 'outdoor'))
+from crosswalk_monitor import Monitor, PROGRESS, STATUS
+from crosswalk_routes import active_routes
+
+
+def fixture(now, **updates):
+    m = Monitor()
+    ids = dict(robot_id='LKR-T2-001', map_id='gong', task_id='demo', step_id='s', session_id='session')
+    plan = dict(ids, action='TICK', waits=[dict(rank=7, id='A2'), dict(rank=1, id='A1')],
+                exit_by_wait={'A1': dict(id='B3', x=8, y=0), 'A2': dict(id='B2', x=9, y=1)},
+                exit=dict(id='fallback', x=0, y=2))
+    plan.update(updates)
+    for t, v in [(PROGRESS, dict(ids, stage='ENTRY', active=True)),
+                 (STATUS, dict(ids, operation_state='WORKING', pose=dict(posx=1, posy=0))),
+                 ('/crosswalk/request', plan)]:
+        m.feed(t, json.dumps(v), now)
+    return m
+
+
+def test_exact_mapping_and_fresh_session():
+    m = fixture(5)
+    _, routes, pose = active_routes(m, 5)
+    assert [(r.rank, r.exit) for r in routes] == [(1, 'B3'), (7, 'B2')]
+    assert pose == (1, 0)
+    assert active_routes(m, 7) is None
+    assert active_routes(fixture(5, session_id='old'), 5) is None
+    assert active_routes(fixture(5, action='HALT'), 5) is None
+    assert active_routes(fixture(5, exit_by_wait={}), 5) is None
+    assert active_routes(fixture(5, waits=[{'rank': True, 'id': 'A1'}]), 5) is None
+    assert active_routes(fixture(5, waits=[{'rank': 2, 'id': 'A1'}]*2), 5) is None
+    m.feed(STATUS, '{}', 5)
+    assert active_routes(m, 5)[2] is None
+    plan = m.recent('/crosswalk/request', 5).copy()
+    del plan['exit_by_wait']
+    m.feed('/crosswalk/request', json.dumps(plan), 5)
+    assert all(r.exit == 'fallback' for r in active_routes(m, 5)[1])
+
+
+def test_read_only_route_widget(monkeypatch):
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    pytest.importorskip('python_qt_binding')
+    from python_qt_binding.QtWidgets import QApplication, QWidget, QHBoxLayout
+    from crosswalk_route_view import RouteView
+
+    app = QApplication.instance() or QApplication([])
+    root = QWidget()
+    line = QHBoxLayout(root)
+    m = fixture(time.monotonic())
+    view = RouteView(m, line)
+    view.choice.setCurrentIndex(2)
+    view.refresh(time.monotonic())
+    view.apply.click()
+    app.processEvents()
+    assert view.isVisible() and 'B2' in view.detail.text()
+    assert view.segment.delta == (8, 1)
+    assert m.progress['stage'] == 'ENTRY'
+    view.choice.setCurrentIndex(1)
+    view.refresh(time.monotonic())
+    assert not view.isVisible()
+    view.apply.click()
+    assert view.isVisible() and 'B3' in view.detail.text()
+    plan = m.recent('/crosswalk/request', time.monotonic()).copy()
+    plan['exit_by_wait']['A1'] = dict(id='B4', x=11, y=1)
+    m.feed('/crosswalk/request', json.dumps(plan), time.monotonic())
+    view.apply.click()
+    assert not view.isVisible() and view.choice.currentData() is None
+    view.choice.setCurrentIndex(1)
+    view.refresh(time.monotonic())
+    view.apply.click()
+    assert view.isVisible() and 'B4' in view.detail.text()
+    view.refresh(time.monotonic() + 3)
+    assert not view.isVisible() and not view.apply.isEnabled()
+    view.close()
+    root.close()
+
+
+def test_crossing_or_retired_session_clears_options():
+    m = fixture(7)
+    for stage, active in [('CROSS', True), ('ENTRY', False)]:
+        data = dict(m.progress, stage=stage, active=active)
+        m.feed(PROGRESS, json.dumps(data), 7.5)
+        assert active_routes(m, 7.5) is None
