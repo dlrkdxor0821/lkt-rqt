@@ -22,7 +22,7 @@ import crosswalk_virtual
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_route_view import RouteView
-from crosswalk_routes import exit_request
+from crosswalk_routes import exit_request, wait_diagnostics
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
@@ -675,6 +675,10 @@ class Crosswalk(Plugin):
                       '주행 안전 정책' if safety else '안전 상태 수신 대기')
         stage_label = {'IDLE': '미션 대기', 'STALE': '수신 끊김', 'INACTIVE': '세션 종료'}
         self.stage.setText(NAMES.get(stage, stage_label.get(stage, '상태 미확인')))
+        verifying = (active and progress.get('wait_here_requested') is True
+                     and stage in ('ENTRY', 'TURN') and not progress.get('exit_confirmed'))
+        if verifying:
+            self.stage.setText('현재 위치 확인 중')
         rank = progress.get('wait_entry_id')
         show_text(self.task, f"미션  {progress.get('task_id') or '—'}     스텝  {progress.get('step_id') or '—'}"
                   f"     대기점  {str(rank) + '순위' if rank else '—'}     목표  {target or '—'}")
@@ -684,7 +688,8 @@ class Crosswalk(Plugin):
                           if r.wait == choice), None)
             if match:
                 state = '확정' if progress.get('exit_confirmed') else '확인 중'
-                show_text(self.task, f"미션 {progress.get('task_id')}  ·  실제 대기 {rank}순위  ·  "
+                origin = '대기점 미확정' if verifying else f'실제 대기 {rank}순위'
+                show_text(self.task, f"미션 {progress.get('task_id')}  ·  {origin}  ·  "
                           f"출구 {match.rank}순위 {match.exit} ({state})")
         first_pending = next((key for key in self.steps if key not in m.completed), None)
         for key, view in self.steps.items():
@@ -699,8 +704,9 @@ class Crosswalk(Plugin):
         reason = progress.get('reason') or '횡단보도 미션을 기다리고 있습니다.'
         if stage in ('STALE', 'INACTIVE'):
             reason = '마지막 수신 상태 · ' + str(reason)
-        if reason == 'Verifying current wait pose':
-            reason = '정지 및 대기구역·방향 확인 중 · 현재 위치에서 이동·회전하지 않습니다.'
+        self.reason.setWordWrap(verifying)
+        if verifying and reason == 'Verifying current wait pose':
+            reason = wait_diagnostics(m, now)
         elif reason == 'Waiting for executor exit confirmation':
             reason = '실행기가 현재 대기점과 새 출구를 확인하고 있습니다.'
         elif reason == 'Waiting for onboard crossing approval':

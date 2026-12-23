@@ -85,3 +85,43 @@ def exit_request(monitor, route, now):
         request['previous_exit_wait_id'] = previous
     return dict(request, stage=p['stage'], wait_id=origin, exit_wait_id=route.wait, exit_id=route.exit,
                 rank=route.rank, stamp_ns=plan['stamp_ns'])
+
+
+def wait_diagnostics(monitor, now):
+    """Estimate wait errors from the reported map pose. Only the BT confirms arrival."""
+    from math import cos, degrees, hypot, remainder, sin, tau
+
+    missing = '대기점·현재 자세 수신 대기'
+    snapshot = active_routes(monitor, now)
+    if not snapshot or not snapshot[2]:
+        return missing
+    robot = monitor.recent(STATUS, now, 2)
+    yaw = robot['pose'].get('postheta')
+    plan = monitor.recent('/crosswalk/request', now, 1.5)
+    estimates = []
+    for point in plan['waits']:
+        angle = point.get('theta')
+        if not xy(point) or not xy({'x': yaw, 'y': angle}):
+            continue
+        dx, dy = snapshot[2][0] - point['x'], snapshot[2][1] - point['y']
+        distance = hypot(dx, dy)
+        error = abs(degrees(remainder(yaw - angle, tau)))
+        if 'arrival_width_m' in point:
+            size = xy(point, 'arrival_width_m', 'arrival_height_m')
+            if not size or min(size) <= 0:
+                continue
+            x, y = abs(dx*cos(angle) + dy*sin(angle)), abs(dy*cos(angle) - dx*sin(angle))
+            width, height = size[0]/2, size[1]/2
+            inside = x <= width and y <= height
+            detail = f'전후 {x:.2f}/{width:.2f}m · 좌우 {y:.2f}/{height:.2f}m'
+        else:
+            radius = point.get('arrival_radius_m', 0.12)
+            if type(radius) not in (int, float) or not 0 < radius < 1e6:
+                continue
+            inside = distance <= radius
+            detail = f'거리 {distance:.2f}/{radius:.2f}m'
+        why = '구역 밖' if not inside else '방향 불일치' if error > 5 else '실행기 확인 중'
+        text = (f"{point['rank']}순위 기준 · {why} · 방향 {error:.1f}°/5°\n"
+                f'{detail} (오차/허용)')
+        estimates.append((not inside, inside and error > 5, distance, text))
+    return min(estimates)[-1] if estimates else missing

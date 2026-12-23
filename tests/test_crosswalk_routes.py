@@ -205,3 +205,22 @@ def test_wait_list_appears_on_first_matching_plan():
     root.close()
     view.close()
     app.processEvents()
+
+
+def test_wait_diagnostics_uses_measured_pose_not_exit_rank():
+    import math
+    from crosswalk_routes import wait_diagnostics
+    m = fixture(5)
+    plan = m.recent('/crosswalk/request', 5)
+    plan['waits'][1].update(x=0, y=0, theta=math.pi / 2,
+                            arrival_width_m=2., arrival_height_m=1.)
+    plan['waits'][0].update(x=10, y=0, theta=0)
+    m.recent(STATUS, 5)['pose']['postheta'] = 0
+    assert '1순위' in wait_diagnostics(m, 5)
+    assert '좌우 1.00/0.50m' in wait_diagnostics(m, 5)
+    assert '90.0°' in wait_diagnostics(m, 5)
+    m.recent(STATUS, 5)['pose'].update(posx=0, postheta=-3*math.pi/2)
+    assert '실행기 확인' in wait_diagnostics(m, 5)
+    assert '수신 대기' in wait_diagnostics(m, 8)
+    m.recent(STATUS, 5)['pose']['postheta'] = float('nan')
+    assert '수신 대기' in wait_diagnostics(m, 5)
