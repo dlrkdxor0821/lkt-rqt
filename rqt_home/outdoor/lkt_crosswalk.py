@@ -582,7 +582,7 @@ class Crosswalk(Plugin):
         controls = self.controls
         robot = m.recent(STATUS, now, 3)
         available = (self.verdict_publishers == 0
-                     and not controls.switch and not controls.go
+                     and not controls.go
                      and not controls.stop and not controls.revoke and not controls.pending)
         self.virtual.setEnabled(self.virtual.isChecked() or available)
         self.virtual.setToolTip('가상 판정을 실기 /crosswalk_ai/verdict로 발행합니다 (AI 꺼짐 상태 전용).'

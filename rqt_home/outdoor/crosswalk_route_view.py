@@ -6,6 +6,7 @@ from python_qt_binding.QtCore import QPointF, Qt
 from python_qt_binding.QtGui import QColor, QPainter, QPen
 from python_qt_binding.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
+from crosswalk_monitor import STATUS
 from crosswalk_routes import active_routes, exit_request
 
 
@@ -80,16 +81,21 @@ class RouteView(QFrame):
 
     def refresh(self, now):
         data = active_routes(self.monitor, now)
+        status = self.monitor.recent(STATUS, now, 2)
+        waiting = status.get('operation_state') == 'WORKING' and status.get('task_id')
+        placeholder = '횡단 정보 대기' if waiting else '횡단 미션 대기'
         key = data[:2] if data else ()
         if key != self.key:
             self.key = key
             self.hide()
             self.choice.clear()
-            self.choice.addItem('순위 선택' if data else '횡단 미션 대기')
+            self.choice.addItem('순위 선택' if data else placeholder)
             for route in data[1] if data else ():
                 self.choice.addItem(f'{route.rank}순위 → {route.exit}', route)
                 self.choice.setItemData(self.choice.count() - 1,
                                         f'{route.wait} → {route.exit}', Qt.ToolTipRole)
+        if not data and self.choice.currentText() != placeholder:
+            self.choice.setItemText(0, placeholder)
         route = self.choice.currentData()
         self.choice.setEnabled(bool(data))
         self.apply.setEnabled(bool(route and data and data[2]))

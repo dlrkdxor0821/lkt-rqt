@@ -47,34 +47,30 @@ def panel(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('code', [409, 503, 401, 403])
-def test_mode_failure_does_not_confuse_conflict_with_logout(panel, monkeypatch, code):
+def test_command_failure_does_not_confuse_conflict_with_logout(panel, monkeypatch, code):
     c, tasks, now = panel
     api = Mock()
     api.getresponse.return_value.status = code
     monkeypatch.setattr(cc, 'LocalAPI', lambda host: api)
-    c.send_mode('MANUAL', cc.command(c.monitor, 'MANUAL', now), now)
+    c.send(dict(kind='STOP', session_id='s1', stop_id='test-stop'))
     assert c.pending.exception(timeout=2)
     c.refresh(now)
     tasks.refresh()
-    assert c.switch is None
     if code in (401, 403):
         assert not c.token and not tasks.cancel.isEnabled()
-        assert not c.modes['MANUAL'].isEnabled()
+        assert not c.buttons['GO'].isEnabled()
         return
     assert str(code) in c.status.text()
-    assert c.token and c.modes['MANUAL'].isEnabled() and tasks.cancel.isEnabled()
-    assert c.modes['AUTO'].isChecked()
-    c.change_mode = Mock()
+    assert c.token and tasks.cancel.isEnabled()
+    assert 'AI 자동' in c.mode_label.text()
     tasks.submit = Mock()
-    c.modes['MANUAL'].click()
     tasks.cancel.click()
-    c.change_mode.assert_called_once_with('MANUAL')
     tasks.submit.assert_called_once_with('lookup_run', '81f4322c')
     monkeypatch.setattr(time, 'monotonic', lambda: now + 4)
     c.refresh(now + 4)
     tasks.refresh()
     assert not tasks.cancel.isEnabled()
-    assert not c.modes['MANUAL'].isEnabled()
+    assert c.mode_label.isHidden()
     api.request.assert_called_once()
 
 
@@ -93,9 +89,23 @@ def test_refresh_validates_replacement_without_locking_buttons(panel, monkeypatc
         writer.flush()
         c.refresh(now)
         tasks.refresh()
-        assert c.pending is None and tasks.cancel.isEnabled() and c.modes['MANUAL'].isEnabled()
+        assert c.pending is None and tasks.cancel.isEnabled() and 'AI 자동' in c.mode_label.text()
         c.renewal.exception(timeout=2)
         c.refresh(now)
         assert c.token == ('replacement' if status == 200 else 'test')
         api.request.assert_called_once()
         assert api.request.call_args.args == ('GET', '/api/v1/auth/me')
+
+
+def test_mode_is_read_only_and_never_reserved(panel):
+    c, _, now = panel
+    c.send = Mock()
+    assert not hasattr(c, 'modes')
+    for seq, (mode, label) in enumerate([('AUTO', 'AI 자동'), ('MANUAL', '수동 시험'), ('OR', 'AI 또는 수동')], 2):
+        c.monitor.feed(PROGRESS, json.dumps(dict(c.monitor.progress, stamp_ns=seq,
+                       decision_mode=mode, mode_seq=seq)), now)
+        c.refresh(now)
+        assert label in c.mode_label.text() and not c.mode_label.isHidden()
+    c.refresh(now + 4)
+    assert c.mode_label.isHidden()
+    c.send.assert_not_called()

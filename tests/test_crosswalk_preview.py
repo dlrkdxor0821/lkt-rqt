@@ -68,12 +68,10 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
         panel.refresh()
         assert panel.virtual_context() == dict(entry='w1', phase='WAITING',
                                                mode='unsignalized', session='vs1')
-        assert panel.controls.modes['AUTO'].isChecked()
-        assert not panel.controls.modes['MANUAL'].isChecked()
+        assert 'AI 자동' in panel.controls.mode_label.text()
         panel.receive(PROGRESS, live_progress(decision_mode='MANUAL', mode_seq=1, stamp_ns=2))
         panel.refresh()
-        assert panel.controls.modes['MANUAL'].isChecked()
-        assert not panel.controls.modes['AUTO'].isChecked()
+        assert '수동 시험' in panel.controls.mode_label.text()
         preview.grant.click()
         preview.hold.click()
         assert preview.hold.isChecked() and preview.grant.isChecked()
@@ -96,7 +94,7 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
         assert not preview.grant.isVisible() and panel.side_test.isEnabled()
         toggle.click()
         assert not any(x.isChecked() for x in (preview.hold, preview.grant, preview.side))
-        assert not panel.controls.lateral_want and not panel.controls.reserved
+        assert not panel.controls.lateral_want
         panel.receive(STATUS, Mock(data=json.dumps(dict(robot_id='LKR-T2-001',
                       operation_state='WORKING', task_id='live'))))
         panel.refresh()

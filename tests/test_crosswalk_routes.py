@@ -164,3 +164,30 @@ def test_confirmation_rechecks_scope_without_real_publishing(change):
         assert command['wait_id'] == 'A1' and command['exit_id'] == 'B2'
     else:
         panel.exit_pub.publish.assert_not_called()
+
+
+def test_wait_list_appears_on_first_matching_plan():
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    pytest.importorskip('python_qt_binding')
+    from python_qt_binding.QtWidgets import QApplication, QWidget, QHBoxLayout
+    from crosswalk_route_view import RouteView
+
+    app = QApplication.instance() or QApplication([])
+    root = QWidget()
+    m = Monitor()
+    view = RouteView(m, QHBoxLayout(root))
+    t = time.monotonic()
+    source = fixture(t)
+    for topic in (STATUS, PROGRESS, '/crosswalk/request'):
+        m.feed(topic, source.samples[topic][1], t)
+        view.refresh(t)
+        if topic != '/crosswalk/request':
+            assert not view.choice.isEnabled()
+            assert view.choice.currentText() == '횡단 정보 대기'
+    assert view.choice.isEnabled() and view.choice.count() == 3
+    assert view.choice.currentData() is None
+    assert view.choice.itemData(1).rank == 1
+    assert view.choice.itemData(2).rank == 7
+    root.close()
+    view.close()
+    app.processEvents()
