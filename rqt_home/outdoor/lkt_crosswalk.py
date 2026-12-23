@@ -5,7 +5,7 @@ import sys
 import time
 from collections import deque
 
-from python_qt_binding.QtCore import QProcess, QSize, Qt, QTimer
+from python_qt_binding.QtCore import QObject, QProcess, QSize, Qt, QTimer
 from python_qt_binding.QtGui import QColor, QFont
 from python_qt_binding.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -24,7 +24,7 @@ from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
-    guard_report, header_reason, header_speeds, mode_idle, policy_readout, side_comparison,
+    guard_report, header_reason, header_speeds, policy_readout, side_comparison,
 )
 
 CRUISE_PARAMS = ['cruise_target_velocity', 'crosswalk_cruise_target_velocity']
@@ -129,16 +129,10 @@ class Step(QFrame):
         self.state.setStyleSheet(f'color:{ink}; font-size:13px; font-weight:bold;')
 
 
-class CrossingPreview(QFrame):
-    """Local walkthrough. Only synthetic steps and test switches reach the publisher."""
+class CrossingPreview(QObject):
+    """Publish simulation-only signals independently of missions and the live BT."""
     def __init__(self):
         super().__init__()
-        self.setObjectName('card')
-        box = QVBoxLayout(self)
-        top = row()
-        top.addWidget(label(f'가상 모드  ·  로컬 ROS {crosswalk_virtual.DOMAIN}', 14, BLUE, True))
-        self.info = flex(label('', 13, MUTED))
-        top.addWidget(self.info, 1)
         self.process = QProcess(self)
         self.process.readyReadStandardOutput.connect(self.receipt)
         self.process.errorOccurred.connect(self.failed)
@@ -146,123 +140,61 @@ class CrossingPreview(QFrame):
         self.clock = QTimer(self)
         self.clock.setInterval(200)
         self.clock.timeout.connect(self.publish)
-        self.advance = QPushButton()
-        self.advance.setMinimumWidth(135)
-        self.grant = QPushButton()
-        self.hold = QPushButton()
-        self.side = QPushButton()
-        self.ignore = QPushButton()
-        for button in (self.grant, self.hold, self.side, self.ignore):
+        self.grant, self.hold, self.side, self.ignore = self.buttons = tuple(
+            QPushButton() for _ in range(4))
+        for button in self.buttons:
             button.setCheckable(True)
-            button.toggled.connect(self.render)
-        self.last_change = 0
-        self.action = None
-        self.last_reply = 0
-        self.last_state = None
-        reset = QPushButton('처음부터')
-        self.advance.clicked.connect(self.next_step)
-        reset.clicked.connect(self.reset)
-        for button in (self.side, self.advance, reset):
-            top.addWidget(button)
-        box.addLayout(top)
-        steps = row()
-        self.steps = []
-        for i, (_, title, _) in enumerate(STAGES, 1):
-            step = Step(i, title, '')
-            self.steps.append(step)
-            steps.addWidget(step, 1)
-        box.addLayout(steps)
-        self.reset()
-        self.hide()
+            button.toggled.connect(self.changed)
+        self.changed()
+
+    def changed(self):
+        self.changed_at = time.monotonic_ns()
+        self.verdict = None
+        self.sent = self.changed_at
+        titles = ('가상 허가', '가상 라이다 정지', '측면 모의', '가상 측면 무시')
+        for button, title in zip(self.buttons, titles):
+            button.setText(title + (' ON' if button.isChecked() else ' OFF'))
 
     def start(self):
-        self.ignore.setChecked(False)
-        self.reset()
-        self.info.setText('가상 발행 준비 중  ·  실기 전송 없음')
-        self.process.start(sys.executable, ['-B', crosswalk_virtual.__file__])
+        for button in self.buttons:
+            button.setChecked(False)
+        self.changed()
         self.clock.start()
+        self.process.start(sys.executable, ['-B', crosswalk_virtual.__file__])
 
     def stop(self):
         self.clock.stop()
-        self.process.closeWriteChannel()
-        if not self.process.waitForFinished(400):
-            self.process.kill()
-            self.process.waitForFinished(200)
+        if self.process.state() != QProcess.NotRunning:
+            self.process.closeWriteChannel()
+            if not self.process.waitForFinished(400):
+                self.process.kill()
+                self.process.waitForFinished(200)
 
     def publish(self):
-        if self.action and time.monotonic() - self.last_reply > 1:
-            self.action = None
-            self.advance.setEnabled(False)
-            self.info.setText('가상 응답 지연  ·  진행 대기')
         if self.process.state() == QProcess.Running and not self.process.bytesToWrite():
-            flags = ' '.join(str(int(v)) for v in self.last_state)
+            flags = ' '.join(str(int(b.isChecked())) for b in self.buttons)
             self.process.write(f'{flags} {time.monotonic_ns()}\n'.encode())
 
     def receipt(self):
         while self.process.canReadLine():
             line = bytes(self.process.readLine()).decode(errors='replace').strip()
-            if not self.clock.isActive():
-                continue
-            _, result = line.split(' ', 1)
-            verdict, action, stamp = result.rsplit(' ', 2)
-            if int(stamp) < max(self.last_change, time.monotonic_ns() - 1_000_000_000):
-                continue
-            self.action = action
-            self.last_reply = time.monotonic()
-            source = '로컬 전용' if action == 'LOCAL' else f'Jetson-004 모의 정책 {action}'
-            self.info.setText(f'{source}  ·  {verdict}  ·  실기 전송 없음')
-            self.render()
+            stamp, _, verdict = line.partition(' ')
+            if (self.clock.isActive() and stamp.isdecimal() and int(stamp) >= self.changed_at
+                    and verdict in ('충족', '불충족', '판정 불가')):
+                self.sent, self.verdict = int(stamp), verdict
 
     def failed(self, *_):
-        if self.clock.isActive():
-            self.clock.stop()
-            self.action = None
-            self.advance.setEnabled(False)
-            self.info.setText('가상 발행 실패  ·  OFF 후 다시 켜세요')
+        self.clock.stop()
+        self.verdict = None
 
-    def reset(self):
-        self.index = 0
-        for button in (self.grant, self.hold, self.side):
-            button.setChecked(False)
-        self.render()
-
-    def next_step(self):
-        if self.advance.isEnabled() and self.index < len(self.steps):
-            self.index += 1
-            self.render()
-
-    def render(self):
-        done = self.index == len(self.steps)
-        self.grant.setEnabled(self.index in (2, 3))
-        if self.index == 2 and self.grant.isChecked():
-            self.index = 3
-        flags = (self.index, self.grant.isChecked(), self.hold.isChecked(),
-                 self.side.isChecked(), self.ignore.isChecked())
-        if self.last_state != flags:
-            self.last_state = flags
-            self.last_change = time.monotonic_ns()
-            self.action = None
-            if self.clock.isActive():
-                self.info.setText('가상 판정 대기  ·  실기 전송 없음')
-        for button, title in ((self.grant, '가상 횡단 허가'), (self.hold, '가상 라이다 정지'),
-                              (self.side, '측면 감지 모의'), (self.ignore, '가상 측면 무시')):
-            button.setText(title + (' ON' if button.isChecked() else ' OFF'))
-        paused = (self.hold.isChecked() or (self.side.isChecked() and not self.ignore.isChecked())
-                  or (self.index == 3 and not self.grant.isChecked()))
-        self.advance.setText(('대기점 도착', '정렬 완료', '횡단 허가 대기',
-                              '출구 도착', '완료 확인', '연습 완료')[self.index])
-        expected = ('MOVE', 'TURN', 'HOLD', 'MOVE', 'HOLD', 'COMPLETE')[self.index]
-        confirmed = not os.getenv('CROSSWALK_PREVIEW') or self.action == expected
-        self.advance.setEnabled(not paused and not done and self.index != 2 and confirmed)
-        if self.index == 3 and not confirmed:
-            paused = True
-        self.hold.setEnabled(not done)
-        self.side.setEnabled(not done)
-        for i, step in enumerate(self.steps):
-            kind = 'done' if i < self.index else 'pending'
-            if i == self.index:
-                kind = 'hold' if paused or STAGES[i][0] == 'PERMIT' else 'current'
-            step.paint_state(kind)
+    def status(self, now):
+        if not self.clock.isActive():
+            return '가상 발행 실패', RED, None
+        if now - self.sent / 1e9 > 1:
+            return '가상 발행 지연', AMBER, None
+        if not self.verdict:
+            return '가상 발행 준비 중', AMBER, None
+        return '가상 발행 중', GREEN, self.verdict
 
 
 class Panel(QWidget):
@@ -350,9 +282,9 @@ class Crosswalk(Plugin):
         line.insertWidget(line.indexOf(self.side_test), self.preview.ignore)
         line.addWidget(self.preview.grant)
         line.addWidget(self.preview.hold)
-        for button in (self.preview.ignore, self.preview.grant, self.preview.hold):
+        line.insertWidget(line.indexOf(self.preview.ignore), self.preview.side)
+        for button in self.preview.buttons:
             button.hide()
-        outer.addWidget(self.preview)
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
         self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
@@ -555,12 +487,12 @@ class Crosswalk(Plugin):
             self.preview.stop()
         if not enabled and self.controls.status.text().startswith('가상 수동 시험'):
             self.controls.status.setText('실기 상태 확인 중')
-        self.preview.setVisible(enabled)
         self.side_test.setEnabled(not enabled)
-        for button in (self.side_test, *self.controls.buttons.values()):
+        for button in (self.side_test, self.controls.buttons["GO"]):
             button.setVisible(not enabled)
-        for button in (self.preview.ignore, self.preview.grant, self.preview.hold):
+        for button in self.preview.buttons:
             button.setVisible(enabled)
+        self.missions.start.setText('실기 미션 실행…' if enabled else '미션 실행…')
         self.refresh()
 
     def refresh(self):
@@ -573,27 +505,21 @@ class Crosswalk(Plugin):
         now = time.monotonic()
         controls = self.controls
         robot = m.recent(STATUS, now, 3)
-        available = (mode_idle(m, now) and not robot.get('task_id')
-                     and robot.get('operation_state') not in ('WORKING', 'PAUSED')
-                     and not self.side_test.isChecked() and not controls.lateral_want
+        available = (not self.side_test.isChecked() and not controls.lateral_want
                      and not controls.reserved and not controls.switch and not controls.go
-                     and not controls.stop and not controls.revoke and not controls.pending
-                     and not self.missions.pending and self.missions.action != 'confirm')
-        if self.virtual.isChecked() and not available:
-            self.virtual.setChecked(False)
-            return
-        self.virtual.setEnabled(available)
-        if not available:
-            self.virtual.setToolTip('실기 작업·예약·측면 무시 또는 전송이 끝나면 사용할 수 있습니다.')
-        else:
-            self.virtual.setToolTip('로컬 ROS 178의 가상 판정을 시험합니다. 실기 명령은 보내지 않습니다.')
+                     and not controls.stop and not controls.revoke and not controls.pending)
+        self.virtual.setEnabled(self.virtual.isChecked() or available)
+        self.virtual.setToolTip('로컬 ROS 178 가상 판정 전용 · Web Viz 미션은 실기에서 실행됩니다.'
+                                if available else '실기 예약, 측면 무시 또는 전송 상태를 확인하세요.')
         controls.refresh(now)
         self.missions.refresh()
         if self.virtual.isChecked():
             for name, button in controls.modes.items():
                 button.setChecked(name == 'MANUAL')
-            controls.status.setText('가상 수동 시험  ·  실기 전송 없음')
-            for button in (*controls.modes.values(), *controls.buttons.values(), self.missions.start, self.missions.reload):
+            controls.status.setText('가상 수동 시험 · 로컬 178')
+            stop = controls.buttons['STOP']
+            stop.setText('실기 정지 ON' if stop.isChecked() else '실기 정지 OFF')
+            for button in (*controls.modes.values(), controls.buttons["GO"]):
                 button.setEnabled(False)
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
@@ -615,13 +541,22 @@ class Crosswalk(Plugin):
             self.next_graph_check = now + 1
         stream, detail = m.verdict_stream(self.verdict_publishers, now)
         color = {'수신 중': GREEN, '메시지 대기': AMBER, '수신 지연': AMBER}.get(stream, RED)
-        self.tile('AI 발행 상태', stream, color, detail)
+        if self.virtual.isChecked():
+            state, ink, virtual_result = self.preview.status(now)
+            self.tile('AI 발행 상태', state, ink, f'로컬 178 · 실기 43 {stream}')
+        else:
+            self.tile('AI 발행 상태', stream, color, detail)
         verdict = m.recent(VERDICT, now, 1.5)
         result = verdict.get('verdict')
         verdict_color = {'충족': GREEN, '불충족': RED, '판정 불가': AMBER}.get(result, MUTED)
         mismatch = m.verdict_context(now)
-        self.tile('AI 횡단 판정', result or '수신 대기', MUTED if mismatch else verdict_color,
-                  mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')
+        if self.virtual.isChecked():
+            self.tile('AI 횡단 판정', '가상 ' + (virtual_result or '대기'),
+                      {'충족': GREEN, '불충족': RED}.get(virtual_result, AMBER),
+                      '실기 43 · ' + (result or '수신 대기'))
+        else:
+            self.tile('AI 횡단 판정', result or '수신 대기', MUTED if mismatch else verdict_color,
+                      mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')
         cmd = progress.get('directive') if active else None
         target = progress.get('target_id')
         source = grant_source(progress)
