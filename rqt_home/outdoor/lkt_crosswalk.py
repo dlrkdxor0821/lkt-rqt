@@ -130,9 +130,10 @@ class Step(QFrame):
 
 
 class CrossingPreview(QObject):
-    """Publish simulation-only signals independently of missions and the live BT."""
+    """Operator-driven verdicts published on the live verdict path (AI off only)."""
     def __init__(self):
         super().__init__()
+        self.context_source = None
         self.process = QProcess(self)
         self.process.readyReadStandardOutput.connect(self.receipt)
         self.process.errorOccurred.connect(self.failed)
@@ -140,8 +141,8 @@ class CrossingPreview(QObject):
         self.clock = QTimer(self)
         self.clock.setInterval(200)
         self.clock.timeout.connect(self.publish)
-        self.grant, self.hold, self.side, self.ignore = self.buttons = tuple(
-            QPushButton() for _ in range(4))
+        self.grant, self.hold, self.side = self.buttons = tuple(
+            QPushButton() for _ in range(3))
         for button in self.buttons:
             button.setCheckable(True)
             button.toggled.connect(self.changed)
@@ -150,8 +151,9 @@ class CrossingPreview(QObject):
     def changed(self):
         self.changed_at = time.monotonic_ns()
         self.verdict = None
+        self.no_session = False
         self.sent = self.changed_at
-        titles = ('가상 허가', '가상 라이다 정지', '측면 모의', '가상 측면 무시')
+        titles = ('횡단 허가', '횡단 정지', '측면 모의')
         for button, title in zip(self.buttons, titles):
             button.setText(title + (' ON' if button.isChecked() else ' OFF'))
 
@@ -172,16 +174,24 @@ class CrossingPreview(QObject):
 
     def publish(self):
         if self.process.state() == QProcess.Running and not self.process.bytesToWrite():
-            flags = ' '.join(str(int(b.isChecked())) for b in self.buttons)
-            self.process.write(f'{flags} {time.monotonic_ns()}\n'.encode())
+            context = self.context_source() if self.context_source else {}
+            request = dict(context, sent=time.monotonic_ns(),
+                           **{name: button.isChecked() for name, button in
+                              zip(('grant', 'lidar', 'side'), self.buttons)})
+            self.process.write((json.dumps(request) + '\n').encode())
 
     def receipt(self):
         while self.process.canReadLine():
             line = bytes(self.process.readLine()).decode(errors='replace').strip()
             stamp, _, verdict = line.partition(' ')
-            if (self.clock.isActive() and stamp.isdecimal() and int(stamp) >= self.changed_at
-                    and verdict in ('충족', '불충족', '판정 불가')):
+            if not (self.clock.isActive() and stamp.isdecimal() and int(stamp) >= self.changed_at):
+                continue
+            if verdict in ('충족', '불충족', '판정 불가'):
                 self.sent, self.verdict = int(stamp), verdict
+                self.no_session = False
+            elif verdict == '세션 대기':
+                self.sent, self.verdict = int(stamp), None
+                self.no_session = True
 
     def failed(self, *_):
         self.clock.stop()
@@ -193,8 +203,10 @@ class CrossingPreview(QObject):
         if now - self.sent / 1e9 > 1:
             return '가상 발행 지연', AMBER, None
         if not self.verdict:
+            if self.no_session:
+                return '가상 발행 대기 · 횡단 미션 필요', AMBER, None
             return '가상 발행 준비 중', AMBER, None
-        return '가상 발행 중', GREEN, self.verdict
+        return '가상 발행 중 · 실기 적용', GREEN, self.verdict
 
 
 class Panel(QWidget):
@@ -279,10 +291,10 @@ class Crosswalk(Plugin):
         line.insertWidget(line.indexOf(self.side_test), self.virtual)
         outer.addWidget(controls)
         self.preview = CrossingPreview()
-        line.insertWidget(line.indexOf(self.side_test), self.preview.ignore)
+        self.preview.context_source = self.virtual_context
+        line.insertWidget(line.indexOf(self.side_test), self.preview.side)
         line.addWidget(self.preview.grant)
         line.addWidget(self.preview.hold)
-        line.insertWidget(line.indexOf(self.preview.ignore), self.preview.side)
         for button in self.preview.buttons:
             button.hide()
         missions, line = card(horizontal=True)
@@ -438,6 +450,7 @@ class Crosswalk(Plugin):
                 typ, topic, lambda m, t=topic: self.receive(t, m), qos.get(topic, qos_profile_sensor_data))
             self.subscriptions.append(sub)
         self.next_graph_check = 0
+        self.verdict_publishers = 0
         self.timer = QTimer(self.widget)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(160)
@@ -479,19 +492,55 @@ class Crosswalk(Plugin):
         show_text(main, value, color)
         show_text(hint, subtitle)
 
+    def virtual_context(self):
+        """Prefer the live crossing context (the robot accepts it); otherwise keep
+        publishing a standalone preview context so the panel always shows a verdict.
+        A live mission swaps these values in automatically."""
+        m = self.monitor
+        stage = m.phase(time.monotonic())
+        p = m.progress
+        if stage in NAMES and stage != 'DONE' and p.get('robot_id') == 'LKR-T2-001':
+            entry = p.get('entry_landmark_id') or p.get('selected_entry_id')
+            phase = p.get('phase') or 'WAITING'
+            if entry and phase in ('WAITING', 'CROSSING'):
+                return dict(entry=entry, phase=phase,
+                            mode='signalized' if p.get('signal') == 'PRESENT' else 'unsignalized',
+                            session=p.get('session_id'))
+        return dict(entry='preview-entry', phase='WAITING', mode='signalized',
+                    session='preview')
+
+    def confirm_virtual(self):
+        box = QMessageBox(self.widget)
+        box.setWindowTitle('가상 모드 · 실기 발행')
+        box.setIcon(QMessageBox.Warning)
+        box.setText('가상 판정을 실제 로봇의 /crosswalk_ai/verdict로 발행합니다.')
+        box.setInformativeText('AI 컨테이너가 꺼진 상태에서 아래 버튼이 그대로 실기 횡단 판정이 됩니다.\n'
+                               '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 버튼 · 비상정지는 유지됩니다.\n'
+                               '실제 AI가 발행 중이면 시작되지 않으며, 통제된 시험장 전용입니다.')
+        accept = box.addButton('발행 시작', QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton('취소', QMessageBox.RejectRole))
+        box.exec_()
+        return box.clickedButton() == accept
+
     def toggle_preview(self, enabled):
+        if enabled and not self.confirm_virtual():
+            self.virtual.blockSignals(True)
+            self.virtual.setChecked(False)
+            self.virtual.blockSignals(False)
+            return
         self.virtual.setText('가상 모드 ON' if enabled else '가상 모드 OFF')
         if enabled:
             self.preview.start()
         else:
             self.preview.stop()
-        if not enabled and self.controls.status.text().startswith('가상 수동 시험'):
+        if not enabled and self.controls.status.text().startswith('가상 판정'):
             self.controls.status.setText('실기 상태 확인 중')
-        self.side_test.setEnabled(not enabled)
-        for button in (self.side_test, self.controls.buttons["GO"]):
-            button.setVisible(not enabled)
         for button in self.preview.buttons:
             button.setVisible(enabled)
+        # Virtual mode replaces the Web Viz GO/STOP with the preview grant/hold,
+        # which carry the same labels but publish verdicts instead of MQTT commands.
+        for button in (self.controls.buttons['GO'], self.controls.buttons['STOP']):
+            button.setVisible(not enabled)
         self.missions.start.setText('실기 미션 실행…' if enabled else '미션 실행…')
         self.refresh()
 
@@ -505,22 +554,20 @@ class Crosswalk(Plugin):
         now = time.monotonic()
         controls = self.controls
         robot = m.recent(STATUS, now, 3)
-        available = (not self.side_test.isChecked() and not controls.lateral_want
-                     and not controls.reserved and not controls.switch and not controls.go
+        available = (self.verdict_publishers == 0
+                     and not controls.switch and not controls.go
                      and not controls.stop and not controls.revoke and not controls.pending)
         self.virtual.setEnabled(self.virtual.isChecked() or available)
-        self.virtual.setToolTip('로컬 ROS 178 가상 판정 전용 · Web Viz 미션은 실기에서 실행됩니다.'
-                                if available else '실기 예약, 측면 무시 또는 전송 상태를 확인하세요.')
+        self.virtual.setToolTip('가상 판정을 실기 /crosswalk_ai/verdict로 발행합니다 (AI 꺼짐 상태 전용).'
+                                if available else '실제 AI 발행 중이거나 전송 상태를 확인하세요.')
         controls.refresh(now)
         self.missions.refresh()
         if self.virtual.isChecked():
-            for name, button in controls.modes.items():
-                button.setChecked(name == 'MANUAL')
-            controls.status.setText('가상 수동 시험 · 로컬 178')
-            stop = controls.buttons['STOP']
-            stop.setText('실기 정지 ON' if stop.isChecked() else '실기 정지 OFF')
-            for button in (*controls.modes.values(), controls.buttons["GO"]):
-                button.setEnabled(False)
+            if self.verdict_publishers > 1:
+                self.virtual.setChecked(False)
+                controls.status.setText('실제 AI 발행 감지 · 가상 발행 중지')
+            else:
+                controls.status.setText('가상 판정 · 실기 발행')
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
             show_text(item, text, tones[tone])
@@ -543,7 +590,7 @@ class Crosswalk(Plugin):
         color = {'수신 중': GREEN, '메시지 대기': AMBER, '수신 지연': AMBER}.get(stream, RED)
         if self.virtual.isChecked():
             state, ink, virtual_result = self.preview.status(now)
-            self.tile('AI 발행 상태', state, ink, f'로컬 178 · 실기 43 {stream}')
+            self.tile('AI 발행 상태', state, ink, f'실기 발행 · 수신 {stream}')
         else:
             self.tile('AI 발행 상태', stream, color, detail)
         verdict = m.recent(VERDICT, now, 1.5)
@@ -553,7 +600,7 @@ class Crosswalk(Plugin):
         if self.virtual.isChecked():
             self.tile('AI 횡단 판정', '가상 ' + (virtual_result or '대기'),
                       {'충족': GREEN, '불충족': RED}.get(virtual_result, AMBER),
-                      '실기 43 · ' + (result or '수신 대기'))
+                      '실기 수신 · ' + (result or '수신 대기'))
         else:
             self.tile('AI 횡단 판정', result or '수신 대기', MUTED if mismatch else verdict_color,
                       mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')

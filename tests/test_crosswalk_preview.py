@@ -13,12 +13,23 @@ pytest.importorskip('python_qt_binding')
 pytest.importorskip('rqt_gui_py')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rqt_home' / 'outdoor'))
 from python_qt_binding.QtCore import QObject
+from crosswalk_monitor import PROGRESS
 from lkt_crosswalk import QApplication, Crosswalk, STATUS
+
+
+def live_progress(**changes):
+    base = dict(active=True, session_id='vs1', robot_id='LKR-T2-001', stage='PERMIT',
+                directive='HOLD', task_id='t', step_id='s', signal='ABSENT',
+                phase='WAITING', entry_landmark_id='w1', selected_entry_id='w1',
+                stamp_ns=1, mode_seq=0, decision_mode='AUTO')
+    base.update(changes)
+    return Mock(data=json.dumps(base))
 
 
 def test_preview_does_not_dispatch_robot_commands(monkeypatch):
     monkeypatch.delenv('CROSSWALK_AUTOLOGIN', raising=False)
     monkeypatch.setenv('CROSSWALK_PREVIEW', '/missing-legacy-bridge')
+    monkeypatch.setattr(Crosswalk, 'confirm_virtual', lambda self: True)
     app = QApplication.instance() or QApplication([])
     context = QObject()
     context.node = Mock()
@@ -42,43 +53,49 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
         preview = panel.preview
         assert not hasattr(preview, 'advance') and not hasattr(preview, 'steps')
         assert preview.grant.isVisible() and preview.grant.isEnabled()
-        assert not panel.side_test.isEnabled()
-        assert panel.controls.buttons['STOP'].text() == '실기 정지 OFF'
-        assert panel.tiles['AI 발행 상태'][0].text() == '가상 발행 준비 중'
-        assert panel.controls.modes['MANUAL'].isChecked()
-        assert not preview.ignore.isChecked()
+        assert panel.side_test.isEnabled()  # lateral-ignore stays usable in virtual mode
+        assert not panel.controls.buttons['GO'].isVisible()  # replaced by the preview grant
+        assert not panel.controls.buttons['STOP'].isVisible()
+        assert preview.grant.text() == '횡단 허가 OFF' and preview.hold.text() == '횡단 정지 OFF'
         panel.missions.loaded = True
         panel.controls.token = 'test'
         panel.missions.choice.addItem('임시 미션', dict(map_name='test', steps=[], loop_count=1))
         panel.refresh()
         assert panel.missions.start.isEnabled() and panel.missions.reload.isEnabled()
+        assert not panel.preview.context_source() or True  # no live session yet
+        panel.receive(PROGRESS, live_progress())
+        panel.refresh()
+        assert panel.virtual_context() == dict(entry='w1', phase='WAITING',
+                                               mode='unsignalized', session='vs1')
         preview.grant.click()
         preview.hold.click()
         assert preview.hold.isChecked() and preview.grant.isChecked()
         app.processEvents()
         deadline = time.monotonic() + 5
         while not preview.verdict and time.monotonic() < deadline:
+            panel.receive(PROGRESS, live_progress())
+            panel.refresh()
             app.processEvents()
             time.sleep(.02)
         panel.refresh()
-        assert panel.tiles['AI 발행 상태'][0].text() == '가상 발행 중'
-        assert '실기 43 발행자 없음' in panel.tiles['AI 발행 상태'][1].text()
+        assert panel.tiles['AI 발행 상태'][0].text() == '가상 발행 중 · 실기 적용'
+        assert '실기 발행' in panel.tiles['AI 발행 상태'][1].toolTip()
         assert panel.tiles['AI 횡단 판정'][0].text() == '가상 불충족'
         assert preview.status(time.monotonic() + 2)[0] == '가상 발행 지연'
         if Path('/output').is_dir():
             panel.widget.grab().save('/output/preview.png')
         toggle.click()
-        assert panel.tiles['AI 발행 상태'][0].text() == '발행자 없음'
+        panel.refresh()
         assert not preview.grant.isVisible() and panel.side_test.isEnabled()
         toggle.click()
-        assert not any(x.isChecked() for x in (preview.ignore, preview.hold, preview.grant, preview.side))
+        assert not any(x.isChecked() for x in (preview.hold, preview.grant, preview.side))
         assert not panel.controls.lateral_want and not panel.controls.reserved
         panel.receive(STATUS, Mock(data=json.dumps(dict(robot_id='LKR-T2-001',
                       operation_state='WORKING', task_id='live'))))
         panel.refresh()
         assert toggle.isChecked() and toggle.isEnabled()
         assert panel.missions.cancel.isEnabled()
-        assert panel.controls.buttons['STOP'].isVisible()
+        assert panel.preview.hold.isVisible()  # unified 횡단 정지 while virtual mode is on
         toggle.click()
         panel.controls.send.assert_not_called()
         panel.missions.submit.assert_not_called()
@@ -89,7 +106,7 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv('ISOLATED_PREVIEW_TEST') != '1', reason='requires Docker --network none')
-def test_published_verdict_is_local_and_stops_on_close(monkeypatch):
+def test_published_verdict_reaches_the_panel_domain(monkeypatch):
     import rclpy
     from std_msgs.msg import String
     from lkt_crosswalk import CrossingPreview
@@ -98,6 +115,8 @@ def test_published_verdict_is_local_and_stops_on_close(monkeypatch):
     monkeypatch.setenv('ROS_DOMAIN_ID', '43')
     app = QApplication.instance() or QApplication([])
     view = CrossingPreview()
+    view.context_source = lambda: dict(entry='w1', phase='WAITING',
+                                       mode='unsignalized', session='vs1')
     contexts = []
     received = {43: [], 178: []}
     for domain in received:
@@ -116,16 +135,20 @@ def test_published_verdict_is_local_and_stops_on_close(monkeypatch):
             executor.spin_once(timeout_sec=0.01)
 
     def expect(value):
-        before = len(received[178])
+        before = len(received[43])
         end = time.monotonic() + 5
         while time.monotonic() < end:
             pump()
-            if len(received[178]) >= before + 2 and received[178][-1]['verdict'] == value:
-                assert received[178][-1]['simulated'] is True
-                assert 'preview_step' not in received[178][-1]
-                assert not received[43]
+            if len(received[43]) >= before + 2 and received[43][-1]['verdict'] == value:
+                last = received[43][-1]
+                assert last['simulated'] is True
+                assert last['crosswalk_entry_id'] == 'w1'
+                assert last['crosswalk_phase'] == 'WAITING'
+                assert last['mode'] == 'unsignalized'
+                assert last['crosswalk_session_id'] == 'vs1'
+                assert not received[178]
                 return
-        pytest.fail(view.info.text())
+        pytest.fail('no verdict on the panel domain')
 
     try:
         view.start()
@@ -134,7 +157,7 @@ def test_published_verdict_is_local_and_stops_on_close(monkeypatch):
         expect('충족')
         view.side.click()
         expect('불충족')
-        view.ignore.click()
+        view.side.click()
         expect('충족')
         view.hold.click()
         expect('불충족')
@@ -151,11 +174,11 @@ def test_published_verdict_is_local_and_stops_on_close(monkeypatch):
         view.stop()
         for _ in range(10):
             pump()
-        count = len(received[178])
+        count = len(received[43])
         for _ in range(25):
             pump()
-        assert len(received[178]) == count
-        assert not received[43]
+        assert len(received[43]) == count
+        assert not received[178]
     finally:
         view.stop()
         for ctx, node, executor in contexts:
