@@ -8,17 +8,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rqt_home' / 'outdoor'))
 from crosswalk_monitor import Monitor, PROGRESS, STATUS
+from crosswalk_routes import exit_request
 from crosswalk_routes import active_routes
 
 
 def fixture(now, **updates):
     m = Monitor()
     ids = dict(robot_id='LKR-T2-001', map_id='gong', task_id='demo', step_id='s', session_id='session')
-    plan = dict(ids, action='TICK', waits=[dict(rank=7, id='A2'), dict(rank=1, id='A1')],
+    plan = dict(ids, action='TICK', floor='1', stamp_ns=100, waits=[dict(rank=7, id='A2'), dict(rank=1, id='A1')],
                 exit_by_wait={'A1': dict(id='B3', x=8, y=0), 'A2': dict(id='B2', x=9, y=1)},
                 exit=dict(id='fallback', x=0, y=2))
     plan.update(updates)
-    for t, v in [(PROGRESS, dict(ids, stage='ENTRY', active=True)),
+    for t, v in [(PROGRESS, dict(ids, stage='ENTRY', active=True, selected_entry_id='A1', manual_go_enabled=True, exit_confirmed=True, exit_selection_supported=True)),
                  (STATUS, dict(ids, operation_state='WORKING', pose=dict(posx=1, posy=0))),
                  ('/crosswalk/request', plan)]:
         m.feed(t, json.dumps(v), now)
@@ -97,20 +98,26 @@ def test_wait_here_emits_selected_rank_only_when_live(monkeypatch):
     view.refresh(time.monotonic())
     view.choice.setCurrentIndex(2)  # 7순위 → B2
     view.refresh(time.monotonic())
-    assert view.wait_here.isEnabled()
-    view.wait_here.click()
-    assert sent == [7]
+    assert view.select_exit.isEnabled()
+    view.select_exit.click()
+    assert [r.rank for r in sent] == [7]
+    # The control is not available once PERMIT is active.
+    old = m.progress.copy()
+    m.feed(PROGRESS, json.dumps(dict(old, stage='PERMIT')), time.monotonic())
+    view.refresh(time.monotonic())
+    assert not view.select_exit.isEnabled()
+    m.feed(PROGRESS, json.dumps(old), time.monotonic())
     # No pose (status cleared) disables the request.
     m.feed(STATUS, '{}', time.monotonic())
     view.refresh(time.monotonic())
-    assert not view.wait_here.isEnabled()
-    view.wait_here.click()
-    assert sent == [7]
+    assert not view.select_exit.isEnabled()
+    view.select_exit.click()
+    assert [r.rank for r in sent] == [7]
     # Without a callback the button never arms.
     bare_root = QWidget()
     bare = RouteView(fixture(time.monotonic()), QHBoxLayout(bare_root), None)
     bare.refresh(time.monotonic())
-    assert not bare.wait_here.isEnabled()
+    assert not bare.select_exit.isEnabled()
     view.close()
     bare.close()
     root.close()
@@ -122,3 +129,38 @@ def test_crossing_or_retired_session_clears_options():
         data = dict(m.progress, stage=stage, active=active)
         m.feed(PROGRESS, json.dumps(data), 7.5)
         assert active_routes(m, 7.5) is None
+
+
+@pytest.mark.parametrize('change', ['pose', 'session', 'turn', 'unchanged'])
+def test_confirmation_rechecks_scope_without_real_publishing(change):
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    pytest.importorskip('rqt_gui_py')
+    from unittest.mock import Mock
+    from python_qt_binding.QtCore import QTimer
+    from python_qt_binding.QtWidgets import QApplication, QMessageBox, QWidget
+    from lkt_crosswalk import Crosswalk
+    app = QApplication.instance() or QApplication([])
+    panel = Mock()
+    panel.widget = QWidget()
+    panel.monitor = m = fixture(time.monotonic())
+    route = active_routes(m, time.monotonic())[1][1]
+    panel.routes.choice.currentData.return_value = route
+
+    def accept():
+        if change == 'pose':
+            m.feed(STATUS, '{}', time.monotonic())
+        if change in ('turn', 'session'):
+            fields = dict(stage='TURN') if change == 'turn' else dict(session_id='next')
+            m.feed(PROGRESS, json.dumps(dict(m.progress, **fields)), time.monotonic())
+        dialog = app.activeModalWidget()
+        next(b for b in dialog.buttons() if dialog.buttonRole(b) == QMessageBox.AcceptRole).click()
+
+    QTimer.singleShot(10, accept)
+    Crosswalk.request_exit(panel, route)
+    if change == 'unchanged':
+        panel.exit_pub.publish.assert_called_once()
+        command = json.loads(panel.exit_pub.publish.call_args.args[0].data)
+        assert command == exit_request(m, route, time.monotonic())
+        assert command['wait_id'] == 'A1' and command['exit_id'] == 'B2'
+    else:
+        panel.exit_pub.publish.assert_not_called()

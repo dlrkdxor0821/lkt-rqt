@@ -16,12 +16,13 @@ from rcl_interfaces.msg import ParameterType
 from rcl_interfaces.srv import GetParameters
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
-from std_msgs.msg import Bool, Int32, String
+from std_msgs.msg import Bool, String
 
 import crosswalk_virtual
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_route_view import RouteView
+from crosswalk_routes import exit_request
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
@@ -301,8 +302,8 @@ class Crosswalk(Plugin):
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
         self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
-        self.wait_here_pub = self.node.create_publisher(Int32, '/lkt/wait_here', 10)
-        self.routes = RouteView(self.monitor, line, self.request_wait_here)
+        self.exit_pub = self.node.create_publisher(String, '/crosswalk/select_exit', 1)
+        self.routes = RouteView(self.monitor, line, self.request_exit)
         outer.addWidget(missions)
         outer.addWidget(self.routes)
         self.virtual.toggled.connect(self.toggle_preview)
@@ -496,20 +497,27 @@ class Crosswalk(Plugin):
         show_text(main, value, color)
         show_text(hint, subtitle)
 
-    def request_wait_here(self, rank):
+    def request_exit(self, route):
+        request = exit_request(self.monitor, route, time.monotonic())
+        if not request:
+            return
         box = QMessageBox(self.widget)
         box.setWindowTitle('현재 위치에서 대기')
-        box.setIcon(QMessageBox.Warning)
-        box.setText(f'{rank}순위 대기점의 출구로, 접근·정렬을 생략하고 현재 위치에서 신호를 대기합니다.')
-        box.setInformativeText('로봇이 선택한 대기점으로 이동하지 않고 지금 자리에서 출발을 준비합니다. '
-                               'Nav2가 현재 위치에서 출구까지 경로를 생성합니다.\n'
-                               '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 · 비상정지는 유지됩니다.\n'
-                               '통제된 시험장 전용 · 로봇의 수동 시험(mock_test)이 켜져 있어야 적용됩니다.')
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"지금 정지하고 {route.rank}순위에 대응하는 출구 {route.exit}를 선택할까요?")
+        box.setInformativeText('기존 이동·회전을 중단합니다. 현재 대기구역과 방향이 확인되면 실제 AI의 새 신호를 기다립니다. 확인되지 않으면 정지 상태를 유지합니다.')
         accept = box.addButton('적용', QMessageBox.AcceptRole)
         box.setDefaultButton(box.addButton('취소', QMessageBox.RejectRole))
         box.exec_()
-        if box.clickedButton() == accept:
-            self.wait_here_pub.publish(Int32(data=int(rank)))
+        if box.clickedButton() != accept:
+            return
+        self.refresh()
+        current = exit_request(self.monitor, self.routes.choice.currentData(), time.monotonic())
+        if not current or dict(request, stamp_ns=current['stamp_ns']) != current:
+            self.missions.message('미션·대기점 또는 위치 상태 변경 · 출구 요청 취소')
+            return
+        self.exit_pub.publish(String(data=json.dumps(current)))
+        self.missions.message(f'출구 {route.exit} 요청 전송 · BT에서 적용 상태 확인')
 
     def virtual_context(self):
         """Prefer the live crossing context (the robot accepts it); otherwise keep
@@ -586,11 +594,6 @@ class Crosswalk(Plugin):
             if self.verdict_publishers > 1:
                 self.virtual.setChecked(False)
                 controls.status.setText('실제 AI 발행 감지 · 가상 발행 중지')
-            else:
-                controls.status.setText('가상 판정 · 실기 발행')
-                # Virtual driving test is a manual trial; highlight 수동 시험 to match.
-                for name, button in controls.modes.items():
-                    button.setChecked(name == 'MANUAL')
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
             show_text(item, text, tones[tone])
@@ -670,6 +673,14 @@ class Crosswalk(Plugin):
         rank = progress.get('wait_entry_id')
         show_text(self.task, f"미션  {progress.get('task_id') or '—'}     스텝  {progress.get('step_id') or '—'}"
                   f"     대기점  {str(rank) + '순위' if rank else '—'}     목표  {target or '—'}")
+        if active and progress.get('wait_here_requested'):
+            choice = progress.get('exit_wait_id')
+            match = next((r for r in (self.routes.key[1] if self.routes.key else ())
+                          if r.wait == choice), None)
+            if match:
+                state = '확정' if progress.get('exit_confirmed') else '확인 중'
+                show_text(self.task, f"미션 {progress.get('task_id')}  ·  실제 대기 {rank}순위  ·  "
+                          f"출구 {match.rank}순위 {match.exit} ({state})")
         first_pending = next((key for key in self.steps if key not in m.completed), None)
         for key, view in self.steps.items():
             kind = 'done' if key in m.completed else 'pending'
@@ -683,6 +694,10 @@ class Crosswalk(Plugin):
         reason = progress.get('reason') or '횡단보도 미션을 기다리고 있습니다.'
         if stage in ('STALE', 'INACTIVE'):
             reason = '마지막 수신 상태 · ' + str(reason)
+        if reason == 'Verifying current wait pose':
+            reason = '정지 및 대기구역·방향 확인 중 · 현재 위치에서 이동·회전하지 않습니다.'
+        elif reason == 'Waiting for onboard crossing approval':
+            reason = '실제 AI 승인 대기 · 가상 신호는 출발에 사용하지 않습니다.'
         show_text(self.reason, REASONS.get(str(reason), reason))
         lateral = verdict.get('lateral_blocked')
         status = '감지' if lateral is True else '미감지' if lateral is False else '미확인'
@@ -855,7 +870,7 @@ class Crosswalk(Plugin):
         if self.cruise_request is not None:
             self.cruise_request.cancel()
         self.node.destroy_client(self.cruise_reader)
-        self.node.destroy_publisher(self.wait_here_pub)
+        self.node.destroy_publisher(self.exit_pub)
         self.missions.close()
         self.controls.close()
         for sub in self.subscriptions:

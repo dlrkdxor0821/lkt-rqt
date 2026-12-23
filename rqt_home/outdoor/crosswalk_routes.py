@@ -55,3 +55,24 @@ def active_routes(monitor, now):
             and status.get('operation_state') == 'WORKING'):
         pose = xy(status.get('pose'), 'posx', 'posy')
     return tuple(plan[k] for k in identity), tuple(sorted(routes)), pose
+
+
+def exit_request(monitor, route, now):
+    """Request a measured wait check in the current approach or alignment."""
+    snapshot = active_routes(monitor, now)
+    if not route or not snapshot or route not in snapshot[1] or not snapshot[2]:
+        return None
+    p = monitor.progress
+    plan = monitor.recent('/crosswalk/request', now, .6)
+    origin = p.get('selected_entry_id')
+    if (p.get('stage') not in ('ENTRY', 'TURN')
+            or p.get('exit_selection_supported') is not True
+            or p.get('manual_go_enabled') is not True or p.get('exit_confirmed') is not True
+            or any(p.get(k) for k in ('stop_id', 'lateral_ignore', 'rqt_stop_id', 'block_reason'))
+            or not origin or p.get('wait_here_requested')
+            or not plan.get('floor') or type(plan.get('stamp_ns')) is not int
+            or not plan.get('exit_by_wait')):
+        return None
+    request = {k: plan[k] for k in ('session_id', 'task_id', 'step_id', 'robot_id', 'map_id', 'floor')}
+    return dict(request, stage=p['stage'], wait_id=origin, exit_wait_id=route.wait, exit_id=route.exit,
+                rank=route.rank, stamp_ns=plan['stamp_ns'])
