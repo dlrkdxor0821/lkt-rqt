@@ -447,6 +447,14 @@ def header_reason(m, now):
     p = m.recent(PROGRESS, now, 1.5)
     if not p.get('active') or (robot.get('task_id') and p.get('task_id') != robot['task_id']):
         return '일시 정지' if state == 'PAUSED' else ''
+    if p.get('hold_cause') and p['hold_cause'] != '실제 AI 횡단 승인 대기':
+        return str(p['hold_cause'])
+    if (p.get('stage') == 'PERMIT' and p.get('directive') == 'HOLD'
+            and p.get('reason') in ('Waiting for /crosswalk_ai/verdict',
+                                    'Waiting for onboard crossing approval')):
+        frame = m.recent(VERDICT, now, 1.5)
+        if (frame.get('simulated') or frame.get('source') == 'rqt_preview') and frame.get('verdict') == '충족':
+            return '가상 충족 수신 · 실제 AI 승인 대기'
     if p.get('hold_cause'):
         return str(p['hold_cause'])
     if p.get('rqt_stop_id'):

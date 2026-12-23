@@ -533,3 +533,17 @@ def test_lateral_ignore_command_is_scoped_and_heartbeat_messages_render():
     on = dict(kind='SIGNAL', state='UNKNOWN', cycle_id='rqt:lateral:on')
     assert describe('/crosswalk/ai_input', on) == '측면 무시 ON 요청'
     assert describe('/crosswalk/ai_input', dict(on, cycle_id='rqt:lateral:off')) == '측면 무시 OFF 요청'
+
+
+def test_preview_is_not_displayed_as_a_live_departure_grant():
+    from crosswalk_monitor import header_reason, STATUS
+    m = Monitor()
+    m.feed(STATUS, json.dumps(dict(task_id='t', operation_state='WORKING')), 3)
+    p = dict(stage='PERMIT', task_id='t', active=True, directive='HOLD', session_id='s',
+             reason='Waiting for /crosswalk_ai/verdict', stamp_ns=3)
+    m.feed(PROGRESS, json.dumps(p), 3)
+    m.feed(VERDICT, json.dumps(dict(source='rqt_preview', simulated=True, verdict='충족')), 3)
+    assert header_reason(m, 3) == '가상 충족 수신 · 실제 AI 승인 대기'
+    p.update(stamp_ns=4, hold_cause='사람 근접 · 안전 정지')
+    m.feed(PROGRESS, json.dumps(p), 4)
+    assert header_reason(m, 4) == '사람 근접 · 안전 정지'

@@ -208,7 +208,7 @@ class CrossingPreview(QObject):
             if self.no_session:
                 return '가상 발행 대기 · 횡단 미션 필요', AMBER, None
             return '가상 발행 준비 중', AMBER, None
-        return '가상 발행 중 · 실기 적용', GREEN, self.verdict
+        return '가상 판정 발행 중', GREEN, self.verdict
 
 
 class Panel(QWidget):
@@ -546,7 +546,7 @@ class Crosswalk(Plugin):
         box.setWindowTitle('가상 모드 · 실기 발행')
         box.setIcon(QMessageBox.Warning)
         box.setText('가상 판정을 실제 로봇의 /crosswalk_ai/verdict로 발행합니다.')
-        box.setInformativeText('AI 컨테이너가 꺼진 상태에서 아래 버튼이 그대로 실기 횡단 판정이 됩니다.\n'
+        box.setInformativeText('가상 판정이 발행되어도 실기 출발에는 실제 AI 승인이 필요합니다.\n'
                                '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 버튼 · 비상정지는 유지됩니다.\n'
                                '실제 AI가 발행 중이면 시작되지 않으며, 통제된 시험장 전용입니다.')
         accept = box.addButton('발행 시작', QMessageBox.AcceptRole)
@@ -621,7 +621,7 @@ class Crosswalk(Plugin):
         color = {'수신 중': GREEN, '메시지 대기': AMBER, '수신 지연': AMBER}.get(stream, RED)
         if self.virtual.isChecked():
             state, ink, virtual_result = self.preview.status(now)
-            self.tile('AI 발행 상태', state, ink, f'실기 발행 · 수신 {stream}')
+            self.tile('AI 발행 상태', state, ink, f'실기 발행 · 토픽 {stream} · BT 승인 별도 확인')
         else:
             self.tile('AI 발행 상태', stream, color, detail)
         verdict = m.recent(VERDICT, now, 1.5)
@@ -631,7 +631,7 @@ class Crosswalk(Plugin):
         if self.virtual.isChecked():
             self.tile('AI 횡단 판정', '가상 ' + (virtual_result or '대기'),
                       {'충족': GREEN, '불충족': RED}.get(virtual_result, AMBER),
-                      '실기 수신 · ' + (result or '수신 대기'))
+                      '토픽 수신 · ' + (result or '수신 대기'))
         else:
             self.tile('AI 횡단 판정', result or '수신 대기', MUTED if mismatch else verdict_color,
                       mismatch or verdict.get('reason') or '/crosswalk_ai/verdict')
@@ -709,7 +709,7 @@ class Crosswalk(Plugin):
             reason = wait_diagnostics(m, now)
         elif reason == 'Waiting for executor exit confirmation':
             reason = '실행기가 현재 대기점과 새 출구를 확인하고 있습니다.'
-        elif reason == 'Waiting for onboard crossing approval':
+        elif reason in ('Waiting for onboard crossing approval', 'Waiting for /crosswalk_ai/verdict'):
             reason = '실제 AI 승인 대기 · 가상 신호는 출발에 사용하지 않습니다.'
         show_text(self.reason, REASONS.get(str(reason), reason))
         lateral = verdict.get('lateral_blocked')

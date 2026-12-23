@@ -83,7 +83,7 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
             app.processEvents()
             time.sleep(.02)
         panel.refresh()
-        assert panel.tiles['AI 발행 상태'][0].text() == '가상 발행 중 · 실기 적용'
+        assert panel.tiles['AI 발행 상태'][0].text() == '가상 판정 발행 중'
         assert '실기 발행' in panel.tiles['AI 발행 상태'][1].toolTip()
         assert panel.tiles['AI 횡단 판정'][0].text() == '가상 불충족'
         assert preview.status(time.monotonic() + 2)[0] == '가상 발행 지연'
