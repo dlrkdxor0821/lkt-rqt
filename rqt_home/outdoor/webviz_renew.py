@@ -6,7 +6,7 @@ from pathlib import Path
 
 # Jetson-004 Web Viz issues 24-hour tokens. Leave an hour for connection retries.
 RENEW_MS = 23 * 3600 * 1000
-RETRY_MS = 60 * 1000
+RETRY_MS = 1_000
 
 
 def serve(pipe):

@@ -42,4 +42,4 @@ def test_renewal_retries_without_writing_empty_tokens_and_stops_on_close(monkeyp
     renew.serve(pipe)
     assert pipe.getvalue() == b'first\nsecond\n'
     assert [c.args[0] for c in poller.poll.call_args_list] == [
-        0, 23 * 3600_000, 0, 60_000, 0, 23 * 3600_000]
+        0, 23 * 3600_000, 0, 1_000, 0, 23 * 3600_000]
