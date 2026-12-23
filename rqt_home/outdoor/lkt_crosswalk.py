@@ -1,10 +1,11 @@
 """Outdoor crosswalk observer. Manual MQTT inputs require Web Viz authentication."""
 import json
 import os
+import sys
 import time
 from collections import deque
 
-from python_qt_binding.QtCore import QSize, Qt, QTimer
+from python_qt_binding.QtCore import QProcess, QSize, Qt, QTimer
 from python_qt_binding.QtGui import QColor, QFont
 from python_qt_binding.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -17,12 +18,13 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
 from std_msgs.msg import Bool, String
 
+import crosswalk_virtual
 from crosswalk_controls import Controls
 from crosswalk_tasks import MissionBar
 from crosswalk_monitor import (
     ACTIONS, AI_FLAGS, CROSSWALK_VIEW, grant_source, Monitor, MQTT_STATUS, MQTT_TRIAL, NAMES, SAFETY, STAGES,
     REASONS, STATUS, TARGET, TOPICS, TRIAL, TRIAL_TOPICS, VERDICT, configured_cruise, curb_status, describe,
-    guard_report, header_reason, header_speeds, policy_readout, side_comparison,
+    guard_report, header_reason, header_speeds, mode_idle, policy_readout, side_comparison,
 )
 
 CRUISE_PARAMS = ['cruise_target_velocity', 'crosswalk_cruise_target_velocity']
@@ -127,6 +129,96 @@ class Step(QFrame):
         self.state.setStyleSheet(f'color:{ink}; font-size:13px; font-weight:bold;')
 
 
+class CrossingPreview(QFrame):
+    """Local walkthrough. Only stage numbers go to the isolated publisher."""
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('card')
+        box = QVBoxLayout(self)
+        top = row()
+        top.addWidget(label(f'가상 모드  ·  로컬 ROS {crosswalk_virtual.DOMAIN}', 14, BLUE, True))
+        self.info = flex(label('', 13, MUTED))
+        top.addWidget(self.info, 1)
+        self.process = QProcess(self)
+        self.process.readyReadStandardOutput.connect(self.receipt)
+        self.process.errorOccurred.connect(self.failed)
+        self.process.finished.connect(self.failed)
+        self.clock = QTimer(self)
+        self.clock.setInterval(200)
+        self.clock.timeout.connect(self.publish)
+        self.advance = QPushButton()
+        self.advance.setMinimumWidth(135)
+        self.hold = QPushButton('가상 정지')
+        self.hold.setCheckable(True)
+        reset = QPushButton('처음부터')
+        self.advance.clicked.connect(self.next_step)
+        self.hold.toggled.connect(self.render)
+        reset.clicked.connect(self.reset)
+        for button in (self.advance, self.hold, reset):
+            top.addWidget(button)
+        box.addLayout(top)
+        steps = row()
+        self.steps = []
+        for i, (_, title, _) in enumerate(STAGES, 1):
+            step = Step(i, title, '')
+            self.steps.append(step)
+            steps.addWidget(step, 1)
+        box.addLayout(steps)
+        self.reset()
+        self.hide()
+
+    def start(self):
+        self.reset()
+        self.info.setText('가상 발행 준비 중  ·  실기 전송 없음')
+        self.process.start(sys.executable, ['-B', crosswalk_virtual.__file__])
+        self.clock.start()
+
+    def stop(self):
+        self.clock.stop()
+        self.process.closeWriteChannel()
+        if not self.process.waitForFinished(400):
+            self.process.kill()
+            self.process.waitForFinished(200)
+
+    def publish(self):
+        if self.process.state() == QProcess.Running and not self.process.bytesToWrite():
+            self.process.write(f'{self.index} {int(self.hold.isChecked())} {time.monotonic_ns()}\n'.encode())
+
+    def receipt(self):
+        if self.clock.isActive():
+            lines = bytes(self.process.readAllStandardOutput()).decode(errors='replace').splitlines()
+            if lines:
+                self.info.setText(f'{crosswalk_virtual.TOPIC}  ·  {lines[-1]} 발행  ·  실기 전송 없음')
+
+    def failed(self, *_):
+        if self.clock.isActive():
+            self.clock.stop()
+            self.info.setText('가상 발행 실패  ·  OFF 후 다시 켜세요')
+
+    def reset(self):
+        self.index = 0
+        self.hold.setChecked(False)
+        self.render()
+
+    def next_step(self):
+        if not self.hold.isChecked() and self.index < len(self.steps):
+            self.index += 1
+            self.render()
+
+    def render(self):
+        paused = self.hold.isChecked()
+        self.advance.setText(('대기점 도착', '정렬 완료', '가상 횡단 허가',
+                              '출구 도착', '완료 확인', '연습 완료')[self.index])
+        self.advance.setEnabled(not paused and self.index < len(self.steps))
+        self.hold.setEnabled(self.index < len(self.steps))
+        self.hold.setText('가상 재개' if paused else '가상 정지')
+        for i, step in enumerate(self.steps):
+            kind = 'done' if i < self.index else 'pending'
+            if i == self.index:
+                kind = 'hold' if paused or STAGES[i][0] == 'PERMIT' else 'current'
+            step.paint_state(kind)
+
+
 class Panel(QWidget):
     def sizeHint(self):
         return QSize(1210, 810)
@@ -204,11 +296,18 @@ class Crosswalk(Plugin):
             '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 버튼 · 비상정지는 유지됩니다.\n'
             '1초 하트비트 방식이라 rqt가 꺼지면 1.5초 안에 보호가 복귀합니다. 통제된 시험장 전용.')
         line.insertWidget(line.indexOf(self.controls.status) + 1, self.side_test)
+        self.virtual = QPushButton('가상 모드 OFF')
+        self.virtual.setCheckable(True)
+        self.virtual.setToolTip('로컬 ROS 178에만 시험 판정을 발행합니다. 실기 주행 명령은 전송하지 않습니다.')
+        line.insertWidget(line.indexOf(self.side_test), self.virtual)
         outer.addWidget(controls)
+        self.preview = CrossingPreview()
+        outer.addWidget(self.preview)
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
         self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
         outer.addWidget(missions)
+        self.virtual.toggled.connect(self.toggle_preview)
         diagnostics = row()
         self.diagnostics = [flex(label('', 12, MUTED, True)) for _ in range(3)]
         for item, stretch in zip(self.diagnostics, (2, 7, 7)):
@@ -398,6 +497,16 @@ class Crosswalk(Plugin):
         show_text(main, value, color)
         show_text(hint, subtitle)
 
+    def toggle_preview(self, enabled):
+        self.virtual.setText('가상 모드 ON' if enabled else '가상 모드 OFF')
+        if enabled:
+            self.preview.start()
+        else:
+            self.preview.stop()
+        self.preview.setVisible(enabled)
+        self.side_test.setEnabled(not enabled)
+        self.refresh()
+
     def refresh(self):
         m = self.monitor
         for _ in range(len(self.pending)):
@@ -406,12 +515,26 @@ class Crosswalk(Plugin):
             if topic == MQTT_TRIAL and received > self.trial_cleared_at:
                 self.append_trial(m.received_at[topic], raw)
         now = time.monotonic()
-        self.controls.refresh(now)
+        controls = self.controls
+        robot = m.recent(STATUS, now, 3)
+        available = (mode_idle(m, now) and not robot.get('task_id')
+                     and robot.get('operation_state') not in ('WORKING', 'PAUSED')
+                     and not self.side_test.isChecked() and not controls.lateral_want
+                     and not controls.reserved and not controls.switch and not controls.go
+                     and not controls.stop and not controls.revoke and not controls.pending
+                     and not self.missions.pending and self.missions.action != 'confirm')
+        if self.virtual.isChecked() and not available:
+            self.virtual.setChecked(False)
+            return
+        self.virtual.setEnabled(available)
+        controls.refresh(now)
         self.missions.refresh()
+        if self.virtual.isChecked():
+            for button in (*controls.modes.values(), *controls.buttons.values(), self.missions.start, self.missions.reload):
+                button.setEnabled(False)
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
             show_text(item, text, tones[tone])
-        robot = m.recent(STATUS, now, 3)
         self.connection.setText('●   상태 수신 중' if robot else '○   상태 수신 대기')
         info = [robot.get(k) for k in ('robot_id', 'map_id', 'mobility_state', 'operation_state')]
         show_text(self.robot, '   /   '.join(str(x) for x in info if x) or 'Outdoor')
@@ -660,6 +783,7 @@ class Crosswalk(Plugin):
 
     def shutdown_plugin(self):
         self.timer.stop()
+        self.preview.stop()
         if self.cruise_request is not None:
             self.cruise_request.cancel()
         self.node.destroy_client(self.cruise_reader)
