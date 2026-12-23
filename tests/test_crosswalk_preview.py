@@ -13,6 +13,7 @@ pytest.importorskip('python_qt_binding')
 pytest.importorskip('rqt_gui_py')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rqt_home' / 'outdoor'))
 from python_qt_binding.QtCore import QObject
+from std_msgs.msg import Int32
 from crosswalk_monitor import PROGRESS
 from lkt_crosswalk import QApplication, Crosswalk, STATUS
 
@@ -67,6 +68,7 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
         panel.refresh()
         assert panel.virtual_context() == dict(entry='w1', phase='WAITING',
                                                mode='unsignalized', session='vs1')
+        assert panel.controls.modes['MANUAL'].isChecked()  # virtual test highlights 수동 시험
         preview.grant.click()
         preview.hold.click()
         assert preview.hold.isChecked() and preview.grant.isChecked()
@@ -99,7 +101,9 @@ def test_preview_does_not_dispatch_robot_commands(monkeypatch):
         toggle.click()
         panel.controls.send.assert_not_called()
         panel.missions.submit.assert_not_called()
-        context.node.create_publisher.assert_not_called()
+        # The only publisher is the operator wait-here request (verdicts go out
+        # from the child preview process, not this node).
+        context.node.create_publisher.assert_called_once_with(Int32, '/lkt/wait_here', 10)
     finally:
         panel.shutdown_plugin()
         panel.widget.close()

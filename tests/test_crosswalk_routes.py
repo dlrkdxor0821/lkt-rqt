@@ -82,6 +82,40 @@ def test_read_only_route_widget(monkeypatch):
     root.close()
 
 
+def test_wait_here_emits_selected_rank_only_when_live(monkeypatch):
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    pytest.importorskip('python_qt_binding')
+    from python_qt_binding.QtWidgets import QApplication, QWidget, QHBoxLayout
+    from crosswalk_route_view import RouteView
+
+    app = QApplication.instance() or QApplication([])
+    root = QWidget()
+    line = QHBoxLayout(root)
+    m = fixture(time.monotonic())
+    sent = []
+    view = RouteView(m, line, sent.append)
+    view.refresh(time.monotonic())
+    view.choice.setCurrentIndex(2)  # 7순위 → B2
+    view.refresh(time.monotonic())
+    assert view.wait_here.isEnabled()
+    view.wait_here.click()
+    assert sent == [7]
+    # No pose (status cleared) disables the request.
+    m.feed(STATUS, '{}', time.monotonic())
+    view.refresh(time.monotonic())
+    assert not view.wait_here.isEnabled()
+    view.wait_here.click()
+    assert sent == [7]
+    # Without a callback the button never arms.
+    bare_root = QWidget()
+    bare = RouteView(fixture(time.monotonic()), QHBoxLayout(bare_root), None)
+    bare.refresh(time.monotonic())
+    assert not bare.wait_here.isEnabled()
+    view.close()
+    bare.close()
+    root.close()
+
+
 def test_crossing_or_retired_session_clears_options():
     m = fixture(7)
     for stage, active in [('CROSS', True), ('ENTRY', False)]:

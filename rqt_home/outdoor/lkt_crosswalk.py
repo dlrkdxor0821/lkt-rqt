@@ -16,7 +16,7 @@ from rcl_interfaces.msg import ParameterType
 from rcl_interfaces.srv import GetParameters
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rqt_gui_py.plugin import Plugin
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Int32, String
 
 import crosswalk_virtual
 from crosswalk_controls import Controls
@@ -301,7 +301,8 @@ class Crosswalk(Plugin):
         missions, line = card(horizontal=True)
         line.addWidget(label("Web Viz 미션", 13, INK, True))
         self.missions = MissionBar(self.controls, line, flex(label("로그인 대기", 13, MUTED)))
-        self.routes = RouteView(self.monitor, line)
+        self.wait_here_pub = self.node.create_publisher(Int32, '/lkt/wait_here', 10)
+        self.routes = RouteView(self.monitor, line, self.request_wait_here)
         outer.addWidget(missions)
         outer.addWidget(self.routes)
         self.virtual.toggled.connect(self.toggle_preview)
@@ -495,6 +496,21 @@ class Crosswalk(Plugin):
         show_text(main, value, color)
         show_text(hint, subtitle)
 
+    def request_wait_here(self, rank):
+        box = QMessageBox(self.widget)
+        box.setWindowTitle('현재 위치에서 대기')
+        box.setIcon(QMessageBox.Warning)
+        box.setText(f'{rank}순위 대기점의 출구로, 접근·정렬을 생략하고 현재 위치에서 신호를 대기합니다.')
+        box.setInformativeText('로봇이 선택한 대기점으로 이동하지 않고 지금 자리에서 출발을 준비합니다. '
+                               'Nav2가 현재 위치에서 출구까지 경로를 생성합니다.\n'
+                               '사람 근접 정지 · 경로 장애물 정지 · Nav2 회피 · 횡단 정지 · 비상정지는 유지됩니다.\n'
+                               '통제된 시험장 전용 · 로봇의 수동 시험(mock_test)이 켜져 있어야 적용됩니다.')
+        accept = box.addButton('적용', QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton('취소', QMessageBox.RejectRole))
+        box.exec_()
+        if box.clickedButton() == accept:
+            self.wait_here_pub.publish(Int32(data=int(rank)))
+
     def virtual_context(self):
         """Prefer the live crossing context (the robot accepts it); otherwise keep
         publishing a standalone preview context so the panel always shows a verdict.
@@ -572,6 +588,9 @@ class Crosswalk(Plugin):
                 controls.status.setText('실제 AI 발행 감지 · 가상 발행 중지')
             else:
                 controls.status.setText('가상 판정 · 실기 발행')
+                # Virtual driving test is a manual trial; highlight 수동 시험 to match.
+                for name, button in controls.modes.items():
+                    button.setChecked(name == 'MANUAL')
         tones = {'muted': MUTED, 'ok': GREEN, 'warn': AMBER, 'alert': RED}
         for item, (text, tone) in zip(self.diagnostics, m.diagnostics(now)):
             show_text(item, text, tones[tone])
@@ -836,6 +855,7 @@ class Crosswalk(Plugin):
         if self.cruise_request is not None:
             self.cruise_request.cancel()
         self.node.destroy_client(self.cruise_reader)
+        self.node.destroy_publisher(self.wait_here_pub)
         self.missions.close()
         self.controls.close()
         for sub in self.subscriptions:

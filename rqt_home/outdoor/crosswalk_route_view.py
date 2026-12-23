@@ -1,4 +1,4 @@
-"""Read-only wait point selector. No control client or publishers."""
+"""Wait point selector. Preview plus an operator 'wait here' request (AI-off tests)."""
 import math
 import time
 
@@ -31,19 +31,25 @@ class Segment(QWidget):
 
 
 class RouteView(QFrame):
-    def __init__(self, monitor, line):
+    def __init__(self, monitor, line, on_wait_here=None):
         super().__init__()
         self.monitor = monitor
+        self.on_wait_here = on_wait_here
         self.key = None
         self.choice = QComboBox()
         self.choice.setMinimumWidth(148)
         self.choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.apply = QPushButton('미리보기 적용')
         self.apply.setToolTip('실기 미션, 도착 판정 및 주행 명령은 변경하지 않습니다.')
+        self.wait_here = QPushButton('현재 위치에서 대기')
+        self.wait_here.setToolTip('선택한 순위의 출구로, 접근·정렬을 생략하고 현재 위치에서 신호를 대기합니다.\n'
+                                  '통제된 시험장 전용 · 로봇의 수동 시험(mock_test)이 켜져 있어야 적용됩니다.')
+        self.wait_here.clicked.connect(self._emit_wait_here)
         line.addSpacing(6)
         line.addWidget(QLabel('대기점'))
         line.addWidget(self.choice)
         line.addWidget(self.apply)
+        line.addWidget(self.wait_here)
         self.setObjectName('card')
         box = QHBoxLayout(self)
         box.setContentsMargins(12, 0, 10, 0)
@@ -67,6 +73,13 @@ class RouteView(QFrame):
         if selected and self.choice.currentData() == selected and self.apply.isEnabled():
             self.show()
 
+    def _emit_wait_here(self):
+        route = self.choice.currentData()
+        self.refresh(time.monotonic())
+        if (route and self.choice.currentData() == route and self.wait_here.isEnabled()
+                and self.on_wait_here):
+            self.on_wait_here(route.rank)
+
     def refresh(self, now):
         data = active_routes(self.monitor, now)
         key = data[:2] if data else ()
@@ -82,6 +95,7 @@ class RouteView(QFrame):
         route = self.choice.currentData()
         self.choice.setEnabled(bool(data))
         self.apply.setEnabled(bool(route and data and data[2]))
+        self.wait_here.setEnabled(bool(route and data and data[2] and self.on_wait_here))
         if not self.apply.isEnabled():
             self.hide()
             self.apply.setToolTip('현재 지도 위치 수신 대기' if route else '활성 횡단 미션에서 대기점을 선택하세요.')
