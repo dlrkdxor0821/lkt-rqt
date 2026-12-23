@@ -27,3 +27,19 @@ def test_login_only_returns_valid_admin_session(monkeypatch, status, roles, toke
     api.request.assert_called_once()
     assert api.request.call_args.args[:2] == ('POST', '/api/v1/auth/login')
     api.close.assert_called_once()
+
+
+def test_renewal_retries_without_writing_empty_tokens_and_stops_on_close(monkeypatch):
+    from io import BytesIO
+    import webviz_renew as renew
+
+    pipe = BytesIO()
+    poller = Mock()
+    poller.poll.side_effect = [[], [], [], [], [], [(1, 8)]]
+    monkeypatch.setattr(renew.select, 'poll', lambda: poller)
+    fetch = Mock(side_effect=[b'first', OSError(), b'second'])
+    monkeypatch.setattr(renew.subprocess, 'check_output', fetch)
+    renew.serve(pipe)
+    assert pipe.getvalue() == b'first\nsecond\n'
+    assert [c.args[0] for c in poller.poll.call_args_list] == [
+        0, 23 * 3600_000, 0, 60_000, 0, 23 * 3600_000]

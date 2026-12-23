@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import select
 import socket
 import sys
 import time
@@ -21,7 +22,10 @@ class LocalAPI(http.client.HTTPConnection):
 
 
 def check_session():
-    token = sys.stdin.readline(8192).strip()
+    line = sys.stdin.readline(8192)
+    if not line:
+        raise EOFError
+    token = line.strip()
     if not token or not token.isascii() or not token.isprintable():
         raise ValueError('자동 로그인 실패')
     api = LocalAPI('localhost')
@@ -47,6 +51,10 @@ def post(payload, token):
     try:
         api.request('POST', path, json.dumps(payload).encode(), headers)
         response = api.getresponse()
+        if response.status in (401, 403):
+            raise PermissionError('HTTP ' + str(response.status))
+        if response.status == 409:
+            raise ValueError('횡단 세션 변경·만료 (HTTP 409) · 현재 상태 확인 후 다시 선택')
         if response.status != 200:
             raise ValueError('HTTP ' + str(response.status))
         data = json.loads(response.read(65536))
@@ -112,11 +120,30 @@ class Controls:
             self.buttons[kind] = b
             row.addWidget(b)
 
-        if os.environ.pop('CROSSWALK_AUTOLOGIN', '') == '1':
+        self.renewal = None
+        self.auto_session = os.environ.pop('CROSSWALK_AUTOLOGIN', '') == '1'
+        if self.auto_session:
             self.kind = 'LOGIN'
             self.login.setText('자동 로그인 중')
             self.login.setEnabled(False)
             self.pending = self.pool.submit(check_session)
+
+    def renew_session(self):
+        # The launcher sends fresh credentials privately before the 24h expiry.
+        # Validate them independently so a refresh never occupies a button slot.
+        if self.renewal and self.renewal.done():
+            try:
+                token = self.renewal.result()
+                if self.auto_session and self.token:
+                    self.token = token
+            except EOFError:
+                self.auto_session = False
+            except Exception:
+                self.status.setText('자동 갱신 실패 · 기존 로그인 유지')
+            self.renewal = None
+        if self.auto_session and self.token and not self.renewal:
+            if select.select([sys.stdin], [], [], 0)[0]:
+                self.renewal = self.pool.submit(check_session)
 
     def authenticate(self):
         dialog = QDialog(self.login)
@@ -220,6 +247,7 @@ class Controls:
         self.refresh(now)
 
     def refresh(self, now):
+        self.renew_session()
         p = self.monitor.progress
         phase = self.monitor.phase(now)
         connected = os.path.exists(os.getenv('CROSSWALK_SOCKET', ''))
@@ -239,10 +267,12 @@ class Controls:
                 else:
                     self.status.setText(f'{self.kind} 브로커 확인 · {result}')
             except Exception as exc:
-                self.go = self.stop = None
-                self.token = ''
-                self.login.setText('다시 로그인')
-                error = str(exc) if isinstance(exc, ValueError) else '연결 오류'
+                self.go = self.stop = self.revoke = self.switch = None
+                if self.kind == 'LOGIN' or isinstance(exc, PermissionError):
+                    self.auto_session = False
+                    self.token = ''
+                    self.login.setText('다시 로그인')
+                error = str(exc) if isinstance(exc, (ValueError, PermissionError)) else '연결 오류'
                 self.status.setText('전송 미확인 · ' + error)
             self.pending = None
         self.login.setEnabled(connected and not self.token and not self.pending)
@@ -306,7 +336,7 @@ class Controls:
         held = p.get('rqt_stop_id') if phase in ('CROSS', 'EXIT_DONE') else None
         if self.stop and self.stop['kind'] == 'RESUME' and held != self.stop['stop_id']:
             self.stop = None
-        if phase == 'PERMIT' and not p.get('manual_go_enabled') and not self.pending:
+        if phase == 'PERMIT' and not p.get('manual_go_enabled') and not self.pending and self.token:
             self.status.setText('AI 자동 모드 · 수동 허가 꺼짐')
         for kind, on, enabled in (
                 ('GO', self.go, self.go or (grant and not self.switch and not self.pending)),
