@@ -5,7 +5,7 @@
     default_speed: 0.833333
     uphill_speed: 1.3889
     downhill_speed: 1.3889
-    crosswalk_cruise_target_velocity: 1.3889
+    crosswalk_cruise_target_velocity: 1.472222
     crosswalk_FollowPath.vx_max: 1.472222
 
 /controller_server:
