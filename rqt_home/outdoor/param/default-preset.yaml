@@ -14,7 +14,7 @@
     FollowPath.CruiseVelocityCritic.allow_path_reverse: false
     FollowPath.reverse_only: false
     FollowPath.vx_min: -0.8333
-    FollowPath.PathAlignCritic.cost_weight: 4.0
+    FollowPath.PathAlignCritic.cost_weight: 5.0
     FollowPath.vx_std: 1.0
     FollowPath.wz_std: 0.6
     FollowPath.temperature: 0.25
