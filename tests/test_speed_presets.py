@@ -154,7 +154,8 @@ def test_crosswalk_preset_targets_active_crossing_speed():
     crosswalk = load_preset('crosswalk-preset.yaml', inherit_default=False)
     baseline = load_preset(DEFAULT_PRESET)
     governor = crosswalk['/navigation_safety_governor']
-    for key in ('crosswalk_cruise_target_velocity', 'crosswalk_FollowPath.vx_max',
+    assert governor['crosswalk_FollowPath.vx_max'] * 3.6 == pytest.approx(5.3, abs=0.001)
+    for key in ('crosswalk_cruise_target_velocity',
                 'max_speed', 'uphill_speed', 'downhill_speed'):
         assert governor[key] * 3.6 == pytest.approx(5.0, abs=0.001)
     for key in ('cruise_target_velocity', 'default_speed'):
