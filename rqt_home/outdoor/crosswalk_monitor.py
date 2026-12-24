@@ -247,8 +247,16 @@ class Monitor:
         elif type(seconds) not in (int, float) or not 0 <= seconds < float('inf'):
             blocked = '혼잡 시간 미확인', 'warn'
         else:
-            parts = (f'혼잡 {seconds:.1f} / 30초', stop, '통신 보류' if p.get('link_hold') else '',
-                     EVENTS.get(reason, reason))
+            # 대기점 접근(카운트 영역) 15초 데드라인 카운트다운. 영역 밖이면 필드가 null.
+            approach = ''
+            elapsed = p.get('approach_elapsed_sec')
+            if p.get('stage') == 'ENTRY' and type(elapsed) in (int, float):
+                total = p.get('approach_timeout_sec')
+                if type(total) not in (int, float) or total <= 0:
+                    total = 15.0
+                approach = f'대기점 접근 {max(0.0, total - elapsed):.1f}초 남음'
+            parts = (approach, f'혼잡 {seconds:.1f} / 30초', stop,
+                     '통신 보류' if p.get('link_hold') else '', EVENTS.get(reason, reason))
             tone = 'alert' if stop or seconds >= 30 else 'warn' if reason or p.get('link_hold') else 'muted'
             blocked = ' · '.join(str(v) for v in parts if v), tone
 
